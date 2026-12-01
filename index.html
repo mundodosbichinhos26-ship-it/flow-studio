@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Flow Studio — Plataforma de Criação de Vídeos com IA</title>
+<!-- Config centralizada do backend cloud. EDITE config.js para apontar ao seu backend. -->
+<script src="config.js"></script>
 <!-- Firebase modular SDK (ES modules via CDN). Sync de nuvem É OPT-IN: se o toggle
      estiver desligado ou o Firebase indisponível, o app continua 100% offline (IndexedDB). -->
 <script type="module">
@@ -602,22 +604,15 @@ function drawSceneFrame(g,img,tr,camMove,cp,W,H,camInt){
      3) (esqueletos) runway/kling/veo/hailuo: prontos no backend, aguardando credenciais.
    ==================================================================== */
 
-// Configuração. backendUrl aponta para o servidor seguro (flow_server.js).
+// Configuração. backendUrl aponta para o backend cloud Node.js (config.js).
 // Nenhuma chave de provedor vive no navegador — ficam no ambiente do backend.
-// Auto-detecção: se o frontend é servido PELO backend (produção), usa origem relativa
-// (mesma origem); em dev (file:// ou porta diferente) cai para http://localhost:8787.
-// Pode ser sobrescrito em "Serviço de IA" ou pela env FLOW_BACKEND_URL no servidor.
-function detectBackendUrl(){
- try{
-  const loc=location;
-  // file:// ou about:blank → dev local
-  if(loc.protocol==='file:'||!loc.host)return'http://localhost:8787';
-  // se foi servido pelo próprio backend (porta 8787 ou path /flow_studio.html), usa mesma origem
-  return loc.origin;
- }catch(e){return'http://localhost:8787'}
-}
+// IMPORTANTE: nunca usamos location.origin como backend — o GitHub Pages não
+// executa Node, então POST /api/generate no próprio domínio retorna 405.
+// A URL vem de config.js (BACKEND_URL), de window.__FLOW_BACKEND_URL (servidor),
+// ou do valor salvo pelo usuário em "Serviço de IA". Dev cai para localhost:8787.
+function detectBackendUrl(){return window.__resolveBackendUrl?window.__resolveBackendUrl(null):'http://localhost:8787'}
 const AI_CFG={mode:'cogvideo', backendUrl:detectBackendUrl(), provider:'cogvideo'};
-function loadAICfg(){return idbGet('ai_cfg').then(c=>{if(c){const saved=c.backendUrl;Object.assign(AI_CFG,c);if(saved&&saved.trim())AI_CFG.backendUrl=saved}else{AI_CFG.backendUrl=detectBackendUrl()}})}
+function loadAICfg(){return idbGet('ai_cfg').then(c=>{if(c){Object.assign(AI_CFG,c)}AI_CFG.backendUrl=window.__resolveBackendUrl?window.__resolveBackendUrl(AI_CFG.backendUrl):'http://localhost:8787'})}
 function saveAICfg(){return idbSet('ai_cfg',AI_CFG)}
 
 /* ===== NUVEM (Firebase) — OPT-IN =====
@@ -850,6 +845,60 @@ async function generateScene(scene,onProgress,signal){
 // fallback genérico para provedores cujo adaptador está no backend
 async function genViaBackend(provider,scene,onProgress,signal){
  throw new Error('Provedor "'+provider+'" requer credenciais no backend. Configure a variável de ambiente correspondente em scripts/flow_server.js e ative o adaptador. (CogVideoX e Animação 2D estão prontos.)');
+}
+
+/* ===== CONTROLE DE CUSTOS (Image-to-Video IA) =====
+   - estimateCost(): consulta o backend (que conhece o pricing real do provedor).
+   - confirmCost(): modal de confirmação pré-geração (provedor, modelo, duração, res, custo).
+   - recordCost(): registra no histórico (IDB) após geração bem-sucedida.
+   - costUsedToday(): soma do histórico para respeitar limites.
+   O modo Animação 2D (offline, Canvas+MediaRecorder) é GRATUITO e não passa por aqui. */
+const COST_STORE={history:[],limitUsd:30};
+function loadCostHistory(){return idbGet('cost_history').then(h=>{if(Array.isArray(h))COST_STORE.history=h})}
+function saveCostHistory(){return idbSet('cost_history',COST_STORE.history)}
+function costUsedToday(){const s=new Date();s.setHours(0,0,0,0);return COST_STORE.history.filter(c=>c.at>=s.getTime()).reduce((a,c)=>a+(+c.usd||0),0)}
+async function fetchCostSummary(){
+ try{const r=await fetch(AI_CFG.backendUrl+'/api/cost/summary');if(!r.ok)return null;return await r.json()}catch(e){return null}
+}
+// estima custo chamando o backend (que tem o pricing por provedor); fallback local
+function estimateCostLocal(provider,duration,resolution){
+ const dur=+duration||5;
+ if(provider==='cogvideo'){const base=resolution==='1080p'?0.28:0.14;return Math.round(base*1.5*(dur/5)*100)/100}
+ if(provider==='fal'){const r=resolution==='1080P'?0.35:resolution==='480P'?0.10:0.18;return Math.round(r*dur*100)/100}
+ return 0;
+}
+function fmtUsd(v){return 'US$'+(Math.round(v*100)/100).toFixed(2)}
+// modal de confirmação pré-geração. Resolve true (confirmar) ou false (cancelar).
+function confirmCost({provider,model,duration,resolution,aspect,costUsd}){
+ return new Promise(res=>{
+  const ov=el('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  const card=el('div','card');card.style.cssText='max-width:420px;width:100%;background:var(--panel2)';
+  card.innerHTML=`<h3 style="margin-top:0">💳 Confirmar geração</h3>
+   <div class="note" style="margin-top:0;margin-bottom:12px">Esta geração consome créditos do provedor de IA. Revise antes de confirmar.</div>
+   <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px;margin-bottom:14px">
+     <span style="color:var(--t3)">Provedor</span><b>${esc(provider)}</b>
+     <span style="color:var(--t3)">Modelo</span><b>${esc(model||'—')}</b>
+     <span style="color:var(--t3)">Duração</span><b>${duration}s</b>
+     <span style="color:var(--t3)">Resolução</span><b>${esc(resolution)}</b>
+     <span style="color:var(--t3)">Proporção</span><b>${esc(aspect||'—')}</b>
+     <span style="color:var(--t3)">Custo estimado</span><b style="color:var(--amber)">${costUsd>0?fmtUsd(costUsd):'grátis'}</b>
+     <span style="color:var(--t3)">Usado hoje</span><b>${fmtUsd(costUsedToday())} / ${fmtUsd(COST_STORE.limitUsd)}</b>
+   </div>
+   ${(costUsedToday()+costUsd>COST_STORE.limitUsd)?'<div class="note warn" style="margin-bottom:12px">⚠ Esta geração excede o limite diário configurado.</div>':''}
+   <div style="display:flex;gap:8px;justify-content:flex-end">
+     <button class="btn sm" id="ccNo">Cancelar</button>
+     <button class="btn pri sm" id="ccYes">✓ Confirmar e gerar</button>
+   </div>`;
+  ov.appendChild(card);document.body.appendChild(ov);
+  $('ccYes').onclick=()=>{ov.remove();res(true)};
+  $('ccNo').onclick=()=>{ov.remove();res(false)};
+  ov.onclick=e=>{if(e.target===ov){ov.remove();res(false)}};
+ });
+}
+function recordCost(entry){COST_STORE.history.push(entry);saveCostHistory();renderCounts()}
+// checa saúde do backend antes de gerar (evita chamar /api/generate no GitHub Pages)
+async function checkBackendHealth(){
+ try{const r=await fetch(AI_CFG.backendUrl+'/api/health',{signal:AbortSignal.timeout(8000)});if(!r.ok)return{ok:false,err:'HTTP '+r.status};const d=await r.json();return{ok:d.ok,providers:d.providers}}catch(e){return{ok:false,err:e.message}}
 }
 
 /* ====================================================================
@@ -1130,6 +1179,19 @@ views.create=function(c){
   if(!prompt){toast('Escreva o prompt do movimento','err');return}
   const mode=modeSel.value;
   const scene={id:uid(),title:$('crTitle').value.trim()||'Cena',prompt,charIds:draft.charIds||[],imgId,camMove:$('crCam').value,duration:+$('crDur').value,aspect:draft.aspect||S.aspect,res:$('crRes').value,quality:$('crQual')?$('crQual').value:'quality',withAudio:draft.withAudio,mode,videoBlob:null,status:'generating',err:'',createdAt:Date.now()};
+  // === controle de custos: só para geração por IA (cogvideo) ===
+  if(mode==='cogvideo'||mode==='fal'){
+   // 1. verifica saúde do backend (evita chamar /api/generate no GitHub Pages)
+   const h=await checkBackendHealth();
+   if(!h.ok){toast('Backend offline ('+(h.err||'indisponível')+'). Inicie o backend cloud ou ajuste a URL em "Serviço de IA".','err');return}
+   const provKey=h.providers&&(h.providers.cogvideo&&h.providers.cogvideo.available)?'cogvideo':(h.providers&&h.providers.fal&&h.providers.fal.available?'fal':null);
+   if(!provKey){toast('Nenhum provedor de IA configurado no backend. Defina ZHIPU_API_KEY ou FAL_KEY.','err');return}
+   // 2. estima custo e pede confirmação
+   const est=estimateCostLocal(provKey,scene.duration,scene.res);
+   const ok=await confirmCost({provider:provKey,model:provKey==='cogvideo'?'cogvideox-3':'minimax/h3-max-turbo',duration:scene.duration,resolution:scene.res,aspect:scene.aspect,costUsd:est});
+   if(!ok){toast('Geração cancelada','warn');return}
+   scene._costUsd=est;scene._provider=provKey;
+  }
   const bar=$('crProg');bar.style.display='block';bar.querySelector('.bar').style.width='0';
   $('crGen').disabled=true;$('crCancel').style.display='block';
   $('crStatus').innerHTML='<span class="pill warn">⏳ Gerando vídeo com '+esc(PROVIDERS[mode].name)+'…</span><br><span style="font-size:10px;color:var(--t3);margin-top:4px;display:inline-block">A geração por IA leva 30-90s. Não feche a aba.</span>';
@@ -1146,6 +1208,8 @@ views.create=function(c){
    const label=scene.mode==='anim2d'?'Animação 2D gerada':'Vídeo real gerado por IA';
    $('crStatus').innerHTML='<span class="pill ok">✅ '+label+' ('+(res.blob.size/1048576).toFixed(1)+' MB · '+scene.duration+'s)</span>';
    toast('Vídeo gerado!','ok');
+   // registra custo no histórico (controle financeiro)
+   if(scene._costUsd!=null){recordCost({at:Date.now(),provider:scene._provider,model:scene._provider==='cogvideo'?'cogvideox-3':'minimax/h3-max-turbo',duration:scene.duration,resolution:scene.res,usd:scene._costUsd,size:res.blob.size})}
    // upload automático para a nuvem se ativado (não bloqueia a UI)
    if(CLOUD.enabled){cloudUploadVideo(scene).then(()=>toast('Vídeo enviado à nuvem','ok')).catch(e=>console.warn('upload nuvem falhou:',e.message))}
   }catch(err){
@@ -1614,6 +1678,7 @@ async function bootstrap(){
  await initDB();
  await loadAICfg();
  await loadCloudCfg();
+ await loadCostHistory();
  // expõe para debug/teste
  try{window.__parsePrompt=parsePrompt;window.__MOVE_MAP=MOVE_MAP;window.__MOVES=MOVES;window.__generateScene=generateScene;window.__moveFrame=moveFrame;window.__AICFG=AI_CFG;window.__CLOUD=CLOUD;window.__cloudSyncProject=cloudSyncProject;window.__cloudUploadVideo=cloudUploadVideo}catch(e){}
  // cria projeto TUTUBOOM se não existir

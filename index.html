@@ -791,6 +791,16 @@ function drawSceneFrame(g,img,tr,camMove,cp,W,H,camInt){
 // ou do valor salvo pelo usuário em "Serviço de IA". Dev cai para localhost:8787.
 function detectBackendUrl(){return window.__resolveBackendUrl?window.__resolveBackendUrl(null):'http://localhost:8787'}
 const AI_CFG={mode:'cogvideo', backendUrl:detectBackendUrl(), provider:'cogvideo'};
+// Token Firebase obrigatório para endpoints privados do backend.
+// Contas anônimas continuam podendo usar o modo offline e a nuvem existente,
+// mas geração de IA exige login persistente (Google ou e-mail/senha).
+async function backendAuthHeaders(){
+ if(!window.__FB||!window.__FB.auth)throw new Error('Firebase Authentication indisponível. Faça login com Google ou e-mail para gerar vídeos.');
+ const user=window.__FB.auth.currentUser||await window.__FB.ready;
+ if(!user)throw new Error('Faça login com Google ou e-mail antes de gerar vídeos.');
+ if(user.isAnonymous)throw new Error('Sua sessão é anônima. Entre com Google ou e-mail/senha para liberar a geração de vídeos.');
+ return {Authorization:'Bearer '+await user.getIdToken()};
+}
 function loadAICfg(){return idbGet('ai_cfg').then(c=>{if(c){Object.assign(AI_CFG,c)}AI_CFG.backendUrl=window.__resolveBackendUrl?window.__resolveBackendUrl(AI_CFG.backendUrl):'http://localhost:8787'})}
 function saveAICfg(){return idbSet('ai_cfg',AI_CFG)}
 
@@ -1040,7 +1050,7 @@ async function genAnim2D(scene,onProgress,signal){
 }
 
 /* ===== Modo 2: CogVideoX (IA REAL via backend seguro) =====
-   O navegador NÃO tem a chave. Envia imagem (base64) + prompt ao backend local;
+   O navegador NÃO tem a chave. Envia imagem (base64) + prompt ao backend cloud;
    o backend invoca o z-ai CLI (já autenticado no ambiente) e faz o polling. */
 async function genCogVideo(scene,onProgress,signal){
  const imgRec=getImage(scene.imgId);
@@ -1050,15 +1060,17 @@ async function genCogVideo(scene,onProgress,signal){
  const img=imgRec.img;
  if(img.width<256||img.height<256)throw new Error('Imagem muito pequena (mínimo 256×256). Envie uma imagem maior.');
  // prepara base64 da imagem original (preservada)
- const c=document.createElement('canvas');c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0);
- const dataURL=c.toDataURL('image/png');
+ // API do provedor aceita só png/jpeg até 5MB: reduz p/ no máx. 1920px e envia JPEG
+ const sc=Math.min(1,1920/Math.max(img.width,img.height));
+ const c=document.createElement('canvas');c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);const cg=c.getContext('2d');cg.fillStyle='#fff';cg.fillRect(0,0,c.width,c.height);cg.drawImage(img,0,0,c.width,c.height); // fundo branco p/ PNG transparente
+ const dataURL=c.toDataURL('image/jpeg',0.92);
  const b64=dataURL.split(',')[1];
  // garante duração suportada (5 ou 10)
  const dur=PROVIDERS.cogvideo.durations.includes(+scene.duration)?+scene.duration:5;
  const chars=(scene.charIds||[]).map(cid=>S.chars.find(x=>x.id===cid)).filter(Boolean);
  const charDesc=chars.map(ch=>ch.name+(ch.features?(' ('+ch.features+')'):'')).join('; ');
  const body={
-  imageB64:b64, imageMime:'image/png',
+  imageB64:b64, imageMime:'image/jpeg',
   prompt:buildConsistencyPrompt(scene),
   duration:dur, aspect:scene.aspect, resolution:scene.res||'720p', fps:30,
   quality:scene.quality||'quality', withAudio:!!scene.withAudio,
@@ -1066,26 +1078,27 @@ async function genCogVideo(scene,onProgress,signal){
  };
  if(onProgress)onProgress(0.02);
  // 1) cria a tarefa
- const r=await fetch(AI_CFG.backendUrl+'/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
+ const authHeaders=await backendAuthHeaders();
+ const r=await fetch(AI_CFG.backendUrl+'/api/generate',{method:'POST',headers:{...authHeaders,'Content-Type':'application/json'},body:JSON.stringify(body),signal});
  if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error('Backend: '+(e.error||('HTTP '+r.status)))}
  const j=await r.json();
  const jobId=j.jobId;
  if(!jobId)throw new Error('Backend não retornou jobId: '+JSON.stringify(j).slice(0,200));
  // 2) polling do status (com cancelamento)
- const maxPolls=80;
+ const maxPolls=300; // até 15 minutos; compatível com o timeout configurado no backend
  for(let i=0;i<maxPolls;i++){
   if(signal&&signal.aborted){
-   try{await fetch(AI_CFG.backendUrl+'/api/cancel/'+jobId,{method:'POST'})}catch(e){}
+   try{await fetch(AI_CFG.backendUrl+'/api/cancel/'+jobId,{method:'POST',headers:authHeaders})}catch(e){}
    throw new Error('Cancelado pelo usuário.');
   }
   await new Promise(r=>setTimeout(r,3000));
-  if(signal&&signal.aborted){try{await fetch(AI_CFG.backendUrl+'/api/cancel/'+jobId,{method:'POST'})}catch(e){}throw new Error('Cancelado pelo usuário.');}
-  const sr=await fetch(AI_CFG.backendUrl+'/api/status/'+jobId,{signal});
+  if(signal&&signal.aborted){try{await fetch(AI_CFG.backendUrl+'/api/cancel/'+jobId,{method:'POST',headers:authHeaders})}catch(e){}throw new Error('Cancelado pelo usuário.');}
+  const sr=await fetch(AI_CFG.backendUrl+'/api/status/'+jobId,{headers:authHeaders,signal});
   const s=await sr.json();
   if(onProgress)onProgress(clamp(s.progress||0,0,0.99));
   if(s.status==='done'){if(onProgress)onProgress(1);
    // 3) baixa o vídeo validado do backend
-   const vr=await fetch(AI_CFG.backendUrl+'/api/video/'+jobId,{signal});
+   const vr=await fetch(AI_CFG.backendUrl+'/api/video/'+jobId,{headers:authHeaders,signal});
    if(!vr.ok)throw new Error('Falha ao baixar vídeo: HTTP '+vr.status);
    const blob=await vr.blob();
    // valida MIME
@@ -1125,7 +1138,7 @@ function loadCostHistory(){return idbGet('cost_history').then(h=>{if(Array.isArr
 function saveCostHistory(){return idbSet('cost_history',COST_STORE.history)}
 function costUsedToday(){const s=new Date();s.setHours(0,0,0,0);return COST_STORE.history.filter(c=>c.at>=s.getTime()).reduce((a,c)=>a+(+c.usd||0),0)}
 async function fetchCostSummary(){
- try{const r=await fetch(AI_CFG.backendUrl+'/api/cost/summary');if(!r.ok)return null;return await r.json()}catch(e){return null}
+ try{const headers=await backendAuthHeaders();const r=await fetch(AI_CFG.backendUrl+'/api/cost/summary',{headers});if(!r.ok)return null;return await r.json()}catch(e){return null}
 }
 // estima custo chamando o backend (que tem o pricing por provedor); fallback local
 function estimateCostLocal(provider,duration,resolution){
@@ -1750,7 +1763,7 @@ views.ai=function(c){
  viewHead(c,'🔌','Serviço de geração de vídeo','Provedores de IA conectados via backend seguro. As credenciais ficam no servidor, nunca no navegador.');
  const card=el('div','card');
  card.innerHTML=`<h3>🟢 Backend seguro</h3>
-  <div class="note" style="margin-top:0;margin-bottom:10px">O navegador <b>nunca</b> recebe chaves de API. Todas as chamadas aos provedores passam pelo backend local (<code>scripts/flow_server.js</code>), que mantém as credenciais no ambiente.</div>
+  <div class="note" style="margin-top:0;margin-bottom:10px">O navegador <b>nunca</b> recebe chaves de API. Todas as chamadas aos provedores passam pelo backend cloud (<code>scripts/flow_server.js</code>), que mantém as credenciais no ambiente.</div>
   <div class="frow"><label class="lbl">URL do backend</label><input id="aiUrl" value="${esc(AI_CFG.backendUrl)}" placeholder="http://localhost:8787"></div>
   <div class="frow"><label class="lbl">Modo padrão</label>
     <select id="aiMode"><option value="cogvideo">🤖 CogVideoX (IA real)</option><option value="anim2d">🎞️ Animação 2D (offline)</option></select>
@@ -1783,9 +1796,8 @@ POST {backendUrl}/api/cancel/{jobId}   → cancela a tarefa
 GET  {backendUrl}/api/video/{jobId}    → binário MP4 validado (video/mp4)
 
 Adaptadores de provedor (cada um com auth/params próprios):
-  • cogvideo (Zhipu): ATIVO via z-ai CLI. image_url aceita URL ou base64.
-  • runway/kling/veo/hailuo: esqueletos prontos no backend, aguardando credenciais
-    (variáveis de ambiente RUNWAY_API_KEY / KLING_API_KEY / GOOGLE_API_KEY / MINIMAX_API_KEY).</div>`;
+  • cogvideo (Zhipu): implementado nesta versão; exige ZHIPU_API_KEY no servidor.
+  • runway/kling/veo/hailuo: ainda não implementados; não selecione até a entrega dos adaptadores.</div>`;
  c.appendChild(contract);
  $('aiMode').value=AI_CFG.mode||'cogvideo';
  // busca provedores do backend

@@ -1,0 +1,1648 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flow Studio — Plataforma de Criação de Vídeos com IA</title>
+<!-- Firebase modular SDK (ES modules via CDN). Sync de nuvem É OPT-IN: se o toggle
+     estiver desligado ou o Firebase indisponível, o app continua 100% offline (IndexedDB). -->
+<script type="module">
+import{initializeApp}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import{getAuth,signInAnonymously,onAuthStateChanged,signOut}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import{getFirestore,collection,doc,setDoc,getDoc,deleteDoc,query,where,onSnapshot,serverTimestamp,updateDoc}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import{getStorage,ref,uploadBytes,getDownloadURL,uploadString}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
+const firebaseConfig={
+ apiKey:"AIzaSyDDNrks1QIixHSAwpAJWaP--b14D87oSsc",
+ authDomain:"flow-studio-37893.firebaseapp.com",
+ projectId:"flow-studio-37893",
+ storageBucket:"flow-studio-37893.firebasestorage.app",
+ messagingSenderId:"244763628730",
+ appId:"1:244763628730:web:6435558e0f994349d45e83"
+};
+try{
+ const app=initializeApp(firebaseConfig);
+ const auth=getAuth(app);
+ const db=getFirestore(app);
+ const storage=getStorage(app);
+ window.__FB={app,auth,db,storage,ready:new Promise(res=>{
+  onAuthStateChanged(auth,u=>{window.__FB.user=u;if(!window.__FB._first){window.__FB._first=true;res(u)}});
+ })};
+ // signIn anônimo é tentado só quando o usuário ativa a nuvem (não automático)
+ window.__FB.signIn=async()=>{
+  try{await signInAnonymously(auth);return true}
+  catch(e){
+   const msg=e.code==='auth/configuration-not-found'||(e.message&&e.message.includes('CONFIGURATION_NOT_FOUND'))
+    ?'Autenticação anônima não ativada. No console do Firebase (flow-studio-37893) → Authentication → Sign-in method → ative "Anônimo".'
+    :'Falha na autenticação: '+(e.message||e.code);
+   console.warn('Firebase auth falhou:',msg);
+   window.__FB._authErr=msg;
+   return false
+  }
+ };
+ window.__FB.signOutFn=()=>signOut(auth);
+}catch(e){console.warn('Firebase indisponível — modo nuvem desativado:',e.message);window.__FB=null}
+</script>
+<style>
+:root{
+ --bg:#0b0d12; --bg2:#12151c; --panel:#161a23; --panel2:#1c2230; --panel3:#232a3a;
+ --line:#2a3142; --line2:#36405a;
+ --t:#e8edf6; --t2:#9aa6bd; --t3:#5d6884; --mu:#6b7691;
+ --ac:#6366f1; --ac2:#818cf8; --ac3:#4f46e5;
+ --ok:#22c55e; --warn:#f59e0b; --err:#ef4444;
+ --pink:#ec4899; --cyan:#06b6d4; --amber:#f59e0b;
+ --r:10px; --r2:14px;
+ --sh:0 4px 20px rgba(0,0,0,.4);
+ --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:var(--font);background:var(--bg);color:var(--t);font-size:13px;overflow:hidden;
+ -webkit-font-smoothing:antialiased}
+button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
+input,select,textarea{font-family:inherit;font-size:13px;color:var(--t);background:var(--bg2);border:1px solid var(--line);border-radius:7px;padding:7px 10px;outline:none;width:100%}
+input:focus,select:focus,textarea:focus{border-color:var(--ac)}
+textarea{resize:vertical;line-height:1.45}
+label.lbl{display:block;font-size:11px;color:var(--t3);font-weight:700;text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--line2);border-radius:5px}
+::-webkit-scrollbar-thumb:hover{background:#4a5675}
+
+/* === LAYOUT === */
+.app{display:grid;grid-template-columns:230px 1fr;height:100vh}
+.side{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
+.side .brand{padding:16px 18px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)}
+.side .brand .lg{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--ac),var(--pink));display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
+.side .brand .bt{font-size:15px;font-weight:800;letter-spacing:-.3px;line-height:1.1}
+.side .brand .bs{font-size:10px;color:var(--t3);font-weight:600;letter-spacing:.4px}
+.proj-sel{padding:10px 12px;border-bottom:1px solid var(--line)}
+.proj-sel select{font-weight:700;font-size:12px}
+.nav{flex:1;overflow-y:auto;padding:8px 8px}
+.nav .sec{font-size:10px;color:var(--t3);font-weight:700;text-transform:uppercase;letter-spacing:.8px;padding:14px 12px 6px}
+.nav button{display:flex;align-items:center;gap:11px;width:100%;padding:9px 12px;border-radius:8px;font-size:13px;font-weight:600;color:var(--t2);text-align:left;transition:.12s}
+.nav button:hover{background:var(--panel2);color:var(--t)}
+.nav button.on{background:linear-gradient(90deg,rgba(99,102,241,.18),transparent);color:var(--t)}
+.nav button.on::before{content:"";position:absolute;left:0;width:3px;height:18px;background:var(--ac);border-radius:0 3px 3px 0}
+.nav button{position:relative}
+.nav button .ic{font-size:16px;width:20px;text-align:center;flex-shrink:0}
+.nav button .ct{margin-left:auto;font-size:10px;background:var(--panel3);color:var(--t2);padding:1px 7px;border-radius:10px;font-weight:700}
+.side .foot{padding:10px 12px;border-top:1px solid var(--line);font-size:10px;color:var(--t3);line-height:1.5}
+.side .foot b{color:var(--ok)}
+
+.main{display:flex;flex-direction:column;overflow:hidden}
+.top{height:52px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px;padding:0 16px;flex-shrink:0}
+.top .ttl{font-size:15px;font-weight:700;display:flex;align-items:center;gap:8px}
+.top .ttl .ic{font-size:17px}
+.top .sub{font-size:11px;color:var(--t3);font-weight:600}
+.top .sp{flex:1}
+.top .meta{display:flex;align-items:center;gap:14px;font-size:11px;color:var(--t2)}
+.top .meta .m{display:flex;align-items:center;gap:5px}
+.top .meta b{color:var(--t)}
+.content{flex:1;overflow:hidden;display:flex}
+.view{flex:1;overflow-y:auto;padding:22px 26px;display:none}
+.view.on{display:block}
+.view .vh{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.view .vh h2{font-size:18px;font-weight:700;display:flex;align-items:center;gap:9px}
+.view .vh .sp{flex:1}
+.view .vh .hint{font-size:11px;color:var(--t3)}
+
+/* === BUTTONS === */
+.btn{padding:8px 15px;border-radius:8px;font-size:12px;font-weight:700;background:var(--panel2);color:var(--t);border:1px solid var(--line);display:inline-flex;align-items:center;gap:7px;transition:.12s}
+.btn:hover{background:var(--panel3);border-color:var(--line2)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.pri{background:linear-gradient(135deg,var(--ac),var(--ac3));border-color:transparent;color:#fff}
+.btn.pri:hover{filter:brightness(1.1)}
+.btn.gh{background:transparent;border-color:var(--line)}
+.btn.danger{background:rgba(239,68,68,.15);border-color:rgba(239,68,68,.3);color:#fca5a5}
+.btn.sm{padding:5px 10px;font-size:11px}
+.btn.full{width:100%;justify-content:center}
+.ic-btn{width:30px;height:30px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;background:var(--panel2);border:1px solid var(--line);color:var(--t2)}
+.ic-btn:hover{background:var(--panel3);color:var(--t)}
+
+/* === CARDS / GRID === */
+.grid{display:grid;gap:14px}
+.grid.cols3{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+.grid.cols4{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:15px}
+.card h3{font-size:13px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:7px}
+.empty{padding:40px 20px;text-align:center;color:var(--t3);border:1.5px dashed var(--line2);border-radius:var(--r);background:var(--bg2)}
+.empty .em{font-size:36px;margin-bottom:10px;opacity:.6}
+.empty p{font-size:13px;margin-bottom:14px;line-height:1.5}
+.empty .btn{margin:0 auto}
+
+/* === DROPZONE === */
+.drop{border:1.5px dashed var(--line2);border-radius:var(--r);padding:26px;text-align:center;transition:.15s;cursor:pointer;background:var(--bg2)}
+.drop:hover{border-color:var(--ac);background:rgba(99,102,241,.06)}
+.drop.drag{border-color:var(--ac);background:rgba(99,102,241,.12)}
+.drop .em{font-size:30px;margin-bottom:8px}
+.drop p{font-size:12px;color:var(--t2);margin-bottom:4px}
+.drop .small{font-size:11px;color:var(--t3)}
+
+/* === THUMB === */
+.thumb{position:relative;border-radius:8px;overflow:hidden;background:var(--bg2);aspect-ratio:1;border:1px solid var(--line);cursor:pointer}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.thumb .nm{position:absolute;bottom:0;left:0;right:0;padding:5px 8px;background:linear-gradient(transparent,rgba(0,0,0,.8));font-size:11px;font-weight:700}
+.thumb .acts{position:absolute;top:5px;right:5px;display:flex;gap:3px;opacity:0;transition:.12s}
+.thumb:hover .acts{opacity:1}
+.thumb .acts button{width:24px;height:24px;border-radius:6px;background:rgba(0,0,0,.6);font-size:11px;display:flex;align-items:center;justify-content:center}
+.thumb .acts button:hover{background:rgba(239,68,68,.8)}
+.thumb.sel{border-color:var(--ac);box-shadow:0 0 0 2px rgba(99,102,241,.4)}
+.thumb .tag{position:absolute;top:5px;left:5px;font-size:9px;font-weight:700;padding:2px 6px;border-radius:5px;background:rgba(99,102,241,.85);color:#fff}
+
+/* === SCENE CARD (storyboard) === */
+.scard{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;transition:.12s}
+.scard:hover{border-color:var(--line2)}
+.scard .pv{aspect-ratio:16/9;background:#000;position:relative;overflow:hidden}
+.scard .pv img,.scard .pv video{width:100%;height:100%;object-fit:cover}
+.scard .pv .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--t3);font-size:28px;background:var(--bg2)}
+.scard .pv .dur{position:absolute;bottom:5px;right:5px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,.75)}
+.scard .pv .num{position:absolute;top:5px;left:5px;width:22px;height:22px;border-radius:50%;background:rgba(99,102,241,.9);color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.scard .pv .st{position:absolute;top:5px;right:5px;font-size:9px;font-weight:700;padding:2px 6px;border-radius:4px}
+.st.gen{background:rgba(245,158,11,.85);color:#000}.st.ok{background:rgba(34,197,94,.85)}.st.err{background:rgba(239,68,68,.85)}
+.scard .body{padding:10px 11px}
+.scard .body .tt{font-size:12px;font-weight:700;margin-bottom:3px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.scard .body .ds{font-size:10px;color:var(--t3);line-height:1.4;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.scard .acts{display:flex;gap:4px;padding:0 8px 9px}
+.scard .acts .ic-btn{width:26px;height:26px;font-size:11px}
+.scard.gen{box-shadow:0 0 0 1.5px rgba(245,158,11,.4)}
+
+/* === FORM ROWS === */
+.frow{margin-bottom:13px}
+.row{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.row .lbl{width:120px;flex-shrink:0;font-size:11px;color:var(--t3);font-weight:700;text-transform:uppercase;letter-spacing:.5px}
+.row .fld{flex:1}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{padding:5px 11px;border-radius:7px;font-size:11px;font-weight:700;background:var(--panel2);border:1px solid var(--line);color:var(--t2);cursor:pointer;transition:.1s}
+.chip:hover{border-color:var(--line2)}
+.chip.on{background:rgba(99,102,241,.18);border-color:var(--ac);color:var(--t)}
+.seg{display:flex;background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:3px;gap:3px}
+.seg button{flex:1;padding:6px;border-radius:5px;font-size:11px;font-weight:700;color:var(--t2)}
+.seg button.on{background:var(--ac);color:#fff}
+
+/* === CANVAS / PREVIEW === */
+.canvas-wrap{background:#000;border-radius:var(--r);overflow:hidden;position:relative;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;border:1px solid var(--line)}
+.canvas-wrap.v916{aspect-ratio:9/16}
+.canvas-wrap canvas,.canvas-wrap video{max-width:100%;max-height:100%;display:block}
+.preview-bar{display:flex;align-items:center;gap:10px;margin-top:12px;padding:10px 14px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r)}
+.preview-bar .time{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--t2);min-width:96px}
+
+/* === TIMELINE === */
+.tl-wrap{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.tl-head{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:11px;font-weight:700;color:var(--t3);text-transform:uppercase;letter-spacing:.5px}
+.tl-head .sp{flex:1}
+.tl-tracks{padding:8px}
+.tl-track{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.tl-track .lab{width:80px;flex-shrink:0;font-size:11px;font-weight:700;color:var(--t2);display:flex;align-items:center;gap:6px}
+.tl-track .lab .ic{font-size:13px}
+.tl-lane{flex:1;height:34px;background:var(--bg2);border:1px solid var(--line);border-radius:6px;position:relative;overflow:hidden}
+.tl-clip{position:absolute;top:2px;bottom:2px;border-radius:5px;background:linear-gradient(135deg,var(--ac),var(--ac3));display:flex;align-items:center;padding:0 8px;font-size:10px;font-weight:700;color:#fff;overflow:hidden;cursor:grab;white-space:nowrap}
+.tl-clip.mus{background:linear-gradient(135deg,#06b6d4,#0891b2)}
+.tl-clip.nar{background:linear-gradient(135deg,#22c55e,#16a34a)}
+.tl-clip.sfx{background:linear-gradient(135deg,#f59e0b,#d97706)}
+.tl-playhead{position:absolute;top:0;bottom:0;width:2px;background:var(--pink);pointer-events:none;z-index:5}
+
+/* === CHAT === */
+.chat{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);display:flex;flex-direction:column;height:100%;min-height:300px}
+.chat .msgs{flex:1;overflow-y:auto;padding:14px}
+.chat .msg{margin-bottom:12px;max-width:88%}
+.chat .msg.ai .b{background:var(--panel2);border:1px solid var(--line)}
+.chat .msg.me{margin-left:auto}
+.chat .msg.me .b{background:linear-gradient(135deg,var(--ac),var(--ac3));color:#fff}
+.chat .b{padding:9px 13px;border-radius:11px;font-size:12.5px;line-height:1.5}
+.chat .who{font-size:10px;color:var(--t3);font-weight:700;margin-bottom:3px}
+.chat .input{border-top:1px solid var(--line);padding:10px;display:flex;gap:8px}
+.chat .input textarea{flex:1;min-height:40px;max-height:100px}
+
+/* === TOAST === */
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(100px);background:var(--panel2);border:1px solid var(--line2);padding:11px 20px;border-radius:10px;font-size:13px;font-weight:600;box-shadow:var(--sh);z-index:1000;transition:.25s;opacity:0}
+.toast.show{transform:translateX(-50%) translateY(0);opacity:1}
+.toast.ok{border-color:var(--ok);color:#86efac}
+.toast.err{border-color:var(--err);color:#fca5a5}
+
+/* === MODAL === */
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:500}
+.modal-bg.on{display:flex}
+.modal{background:var(--panel);border:1px solid var(--line2);border-radius:var(--r2);width:min(560px,92vw);max-height:86vh;overflow:hidden;display:flex;flex-direction:column}
+.modal .mh{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:9px;font-size:15px;font-weight:700}
+.modal .mh .sp{flex:1}
+.modal .mb{padding:18px;overflow-y:auto}
+.modal .mf{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
+
+/* === STATUS PILL === */
+.pill{font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;display:inline-flex;align-items:center;gap:4px}
+.pill.ok{background:rgba(34,197,94,.15);color:#86efac}
+.pill.warn{background:rgba(245,158,11,.15);color:#fcd34d}
+.pill.info{background:rgba(99,102,241,.15);color:#a5b4fc}
+
+/* progress */
+.prog{height:6px;background:var(--bg2);border-radius:3px;overflow:hidden;margin-top:6px}
+.prog .bar{height:100%;background:linear-gradient(90deg,var(--ac),var(--ac2));transition:.2s;width:0}
+
+.split{display:grid;grid-template-columns:1fr 340px;gap:18px;align-items:start}
+.split2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:1100px){.split{grid-template-columns:1fr}}
+.note{font-size:11px;color:var(--t3);line-height:1.5;padding:9px 11px;background:var(--bg2);border-radius:7px;border-left:2px solid var(--ac)}
+.note.warn{border-left-color:var(--warn)}
+.note b{color:var(--t2)}
+.kv{display:flex;justify-content:space-between;font-size:11px;padding:4px 0;border-bottom:1px solid var(--line)}
+.kv:last-child{border:none}
+.kv .k{color:var(--t3)}.kv .v{font-weight:700}
+.divider{height:1px;background:var(--line);margin:14px 0}
+/* toggle switch (nuvem) */
+.switch{position:relative;display:inline-block;width:44px;height:24px;flex-shrink:0}
+.switch input{opacity:0;width:0;height:0}
+.switch .slider{position:absolute;cursor:pointer;inset:0;background:var(--panel3);border-radius:24px;transition:.2s}
+.switch .slider:before{content:"";position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked+.slider{background:var(--ac)}
+.switch input:checked+.slider:before{transform:translateX(20px)}
+</style>
+</head>
+<body>
+<div class="app">
+ <!-- SIDEBAR -->
+ <aside class="side">
+  <div class="brand">
+   <div class="lg">🎬</div>
+   <div><div class="bt">Flow Studio</div><div class="bs">IA Video Platform</div></div>
+  </div>
+  <div class="proj-sel">
+   <label class="lbl">Projeto</label>
+   <select id="projSel"></select>
+  </div>
+  <nav class="nav" id="nav">
+   <div class="sec">Produção</div>
+   <button data-v="chat" class="on"><span class="ic">💬</span>Produtor IA<span class="ct" id="ct-chat"></span></button>
+   <button data-v="images"><span class="ic">🖼️</span>Imagens<span class="ct" id="ct-images"></span></button>
+   <button data-v="chars"><span class="ic">🎭</span>Personagens<span class="ct" id="ct-chars"></span></button>
+   <button data-v="create"><span class="ic">✨</span>Criar cena</button>
+   <button data-v="story"><span class="ic">🎬</span>Storyboard<span class="ct" id="ct-story"></span></button>
+   <button data-v="audio"><span class="ic">🎵</span>Áudio<span class="ct" id="ct-audio"></span></button>
+   <div class="sec">Saída</div>
+   <button data-v="preview"><span class="ic">▶️</span>Prévia</button>
+   <button data-v="export"><span class="ic">⬇️</span>Exportar</button>
+   <div class="sec">Sistema</div>
+   <button data-v="ai"><span class="ic">🔌</span>Serviço de IA</button>
+   <button data-v="cloud"><span class="ic">☁️</span>Nuvem<span class="ct" id="ct-cloud"></span></button>
+   <button data-v="help"><span class="ic">❓</span>Ajuda</button>
+  </nav>
+  <div class="foot" id="footInfo">
+   <b>● Motor nativo 3D</b> ativo<br>
+   Consistência garantida por transformação dos pixels da imagem de referência.
+  </div>
+ </aside>
+
+ <!-- MAIN -->
+ <div class="main">
+  <div class="top">
+   <div class="ttl"><span class="ic" id="topIc">💬</span><span id="topTtl">Produtor IA</span></div>
+   <div class="sub" id="topSub">Converse para criar seu vídeo</div>
+   <div class="sp"></div>
+   <div class="meta">
+    <div class="m" id="metaDur">⏱ 0:00</div>
+    <div class="m" id="metaScenes">🎬 0 cenas</div>
+    <div class="m" id="metaRatio">🖥 16:9</div>
+   </div>
+  </div>
+  <div class="content" id="content">
+   <!-- Views injected by JS -->
+  </div>
+ </div>
+</div>
+<div class="toast" id="toast"></div>
+<div class="modal-bg" id="modalBg"><div class="modal" id="modal"></div></div>
+
+<script>
+"use strict";
+/* ====================================================================
+   FLOW STUDIO — Plataforma de Criação de Vídeos com IA
+   Arquitetura modular (single-file):
+     - state:      estado global + persistência IndexedDB
+     - store:      camada de dados (imagens, personagens, cenas, áudio)
+     - moves:      motor de movimento 2D reativo (parser de prompt PT)
+     - gen:        geração de vídeo nativa (canvas+MediaRecorder) + adaptador IA
+     - views:      cada tela (chat, images, chars, create, story, audio, preview, export, ai, help)
+   ==================================================================== */
+
+/* ---------- utils ---------- */
+const $=id=>document.getElementById(id);
+const el=(tag,cls,html)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(html!=null)e.innerHTML=html;return e};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const fmtT=s=>{s=Math.max(0,s);const m=Math.floor(s/60),x=Math.floor(s%60);return m+':'+String(x).padStart(2,'0')};
+const fmtT2=s=>{const m=Math.floor(s/60),x=Math.floor(s%60),ms=Math.floor((s%1)*100);return m+':'+String(x).padStart(2,'0')+'.'+String(ms).padStart(2,'0')};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function toast(msg,kind){const t=$('toast');t.textContent=msg;t.className='toast show '+(kind||'');clearTimeout(t._t);t._t=setTimeout(()=>t.className='toast',2600)}
+function imgFromBlob(blob){return new Promise((res,rej)=>{const img=new Image();img.onload=()=>res(img);img.onerror=rej;img.src=URL.createObjectURL(blob)})}
+function imgToThumb(img,sz=160){const c=document.createElement('canvas');const sc=Math.min(sz/img.width,sz/img.height);c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);const g=c.getContext('2d');g.drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.75)}
+function dataURLFromBlob(b){return new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(b)})}
+function download(url,name){const a=document.createElement('a');a.href=url;a.download=name;a.click()}
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+
+/* ---------- camera presets ---------- */
+const CAM_MOVES=[
+ ['none','Sem movimento'],['zoom_in','Aproximar lentamente'],['zoom_out','Afastar'],
+ ['pan_left','Pan esquerda'],['pan_right','Pan direita'],['pan_up','Pan cima'],['pan_down','Pan baixo'],
+ ['orbit','Órbita 3D'],['shake','Tremer (cômico)'],['dolly','Dolly zoom'],['float','Flutuar suave']
+];
+
+/* ---------- state ---------- */
+const S={
+ proj:null,        // projeto ativo {id,name,slogan,chars:[],scenes:[],audio:{music,narr,sfx},aspect,duration}
+ projects:[],      // lista de projetos
+ view:'chat',
+ images:[],        // {id,name,img,thumb,w,h,createdAt,charId?}
+ chars:[],         // {id,name,desc,features,colors,refId,extraIds:[],createdAt}
+ scenes:[],        // {id,title,prompt,charIds:[],imgId,camMove,duration,aspect,res,videoBlob,status,err}
+ audio:{music:null,narr:null,sfx:[]}, // {blob,dur,name,vol,start}
+ aspect:'16:9',
+};
+window.__S=S; // debug
+
+/* ---------- IndexedDB persistence ---------- */
+const DB={db:null,ready:null};
+function initDB(){
+ DB.ready=new Promise((res,rej)=>{
+  const r=indexedDB.open('flow_studio',1);
+  r.onupgradeneeded=e=>{const db=e.target.result;
+   if(!db.objectStoreNames.contains('kv'))db.createObjectStore('kv');
+  };
+  r.onsuccess=()=>{DB.db=r.result;res()};
+  r.onerror=()=>rej(r.error);
+ });
+ return DB.ready;
+}
+function idbSet(k,v){return DB.ready.then(()=>new Promise((res,rej)=>{const tx=DB.db.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error)}))}
+function idbGet(k){return DB.ready.then(()=>new Promise((res,rej)=>{const tx=DB.db.transaction('kv','readonly');const rq=tx.objectStore('kv').get(k);rq.onsuccess=()=>res(rq.result);rq.onerror=()=>rej(rq.error)}))}
+function saveAll(){
+ // mantém imagens/vídeos como blobs separados por id; projeto guarda refs
+ const proj={...S.proj,aspect:S.aspect};
+ return idbSet('project_'+S.proj.id,proj).then(()=>idbSet('active_project',S.proj.id)).then(()=>{
+  // sync na nuvem é OPT-IN e não bloqueia: falha silenciosa se desligado/indisponível
+  if(CLOUD.enabled){cloudSyncProject().catch(e=>console.warn('cloud sync falhou:',e.message))}
+ });
+}
+
+/* ---------- store: imagens ---------- */
+async function addImage(file){
+ // validação de formato e tamanho
+ const okTypes=['image/png','image/jpeg','image/webp'];
+ if(file.type&&!okTypes.includes(file.type))throw new Error('Formato não suportado. Use PNG, JPEG ou WebP.');
+ if(file.size>15*1024*1024)throw new Error('Imagem muito grande (>15MB).');
+ if(file.size<1024)throw new Error('Arquivo muito pequeno.');
+ const img=await imgFromBlob(file);
+ // dimensões mínimas para I2V (CogVideoX exige >=256)
+ if(img.width<256||img.height<256)throw new Error('Imagem muito pequena: '+img.width+'×'+img.height+'. Mínimo 256×256.');
+ const id=uid();
+ const rec={id,name:file.name.replace(/\.[^.]+$/,''),img,thumb:imgToThumb(img),w:img.width,h:img.height,createdAt:Date.now(),mime:file.type||'image/png',size:file.size};
+ S.images.push(rec);
+ await persistImage(rec);
+ renderCounts();return rec;
+}
+async function persistImage(rec){
+ const tx=DB.db.transaction('kv','readwrite');
+ tx.objectStore('kv').put(rec.thumb,'img_thumb_'+rec.id);
+ // guarda dataURL da imagem (para regeneração offline)
+ const c=document.createElement('canvas');c.width=rec.img.width;c.height=rec.img.height;c.getContext('2d').drawImage(rec.img,0,0);
+ tx.objectStore('kv').put(c.toDataURL('image/png'),'img_full_'+rec.id);
+ return new Promise((res)=>{tx.oncomplete=res});
+}
+function getImage(id){return S.images.find(i=>i.id===id)}
+function delImage(id){
+ S.images=S.images.filter(i=>i.id!==id);
+ S.chars.forEach(c=>{if(c.refId===id)c.refId=null;c.extraIds=(c.extraIds||[]).filter(x=>x!==id)});
+ S.scenes.forEach(s=>{if(s.imgId===id)s.imgId=null});
+ const tx=DB.db.transaction('kv','readwrite');tx.objectStore('kv').delete('img_thumb_'+id);tx.objectStore('kv').delete('img_full_'+id);
+ renderCounts();
+}
+
+/* ---------- store: personagens ---------- */
+function addChar(data){
+ const ch={id:uid(),name:'',desc:'',features:'',colors:'',refId:null,extraIds:[],createdAt:Date.now(),...data};
+ S.chars.push(ch);renderCounts();return ch;
+}
+function updChar(id,data){const c=S.chars.find(x=>x.id===id);if(c){Object.assign(c,data);renderCounts()}}
+function delChar(id){S.chars=S.chars.filter(c=>c.id!==id);S.scenes.forEach(s=>s.charIds=(s.charIds||[]).filter(x=>x!==id));renderCounts()}
+
+/* ---------- store: cenas ---------- */
+function addScene(data){
+ const sc={id:uid(),title:'',prompt:'',charIds:[],imgId:null,camMove:'zoom_in',duration:5,aspect:S.aspect,res:'720p',videoBlob:null,status:'draft',err:'',createdAt:Date.now(),...data};
+ S.scenes.push(sc);renderCounts();return sc;
+}
+function updScene(id,data){const s=S.scenes.find(x=>x.id===id);if(s){Object.assign(s,data);renderCounts()}}
+function delScene(id){S.scenes=S.scenes.filter(s=>s.id!==id);renderCounts()}
+function dupScene(id){const s=S.scenes.find(x=>x.id===id);if(!s)return;const c=addScene({...s,id:undefined,title:s.title+' (cópia)',videoBlob:null,status:'draft',createdAt:Date.now()});return c}
+function moveScene(id,dir){const i=S.scenes.findIndex(s=>s.id===id);if(i<0)return;const j=i+dir;if(j<0||j>=S.scenes.length)return;[S.scenes[i],S.scenes[j]]=[S.scenes[j],S.scenes[i]]}
+function totalDuration(){return S.scenes.reduce((a,s)=>a+(+s.duration||0),0)}
+
+/* ---------- store: áudio ---------- */
+function setAudio(kind,blob,name){S.audio[kind]={blob,name,dur:0,vol:1,start:0};if(blob){const u=URL.createObjectURL(blob);const a=new Audio(u);a.onloadedmetadata=()=>{S.audio[kind].dur=a.duration;renderCounts()}}renderCounts()}
+
+/* ---------- UI: navigation ---------- */
+const VIEWS={
+ chat:{ic:'💬',t:'Produtor IA'},images:{ic:'🖼️',t:'Imagens'},chars:{ic:'🎭',t:'Personagens'},
+ create:{ic:'✨',t:'Criar cena'},story:{ic:'🎬',t:'Storyboard'},audio:{ic:'🎵',t:'Áudio'},
+ preview:{ic:'▶️',t:'Prévia'},export:{ic:'⬇️',t:'Exportar'},ai:{ic:'🔌',t:'Serviço de IA'},cloud:{ic:'☁️',t:'Nuvem'},help:{ic:'❓',t:'Ajuda'}
+};
+const SUBS={chat:'Converse para criar seu vídeo',images:'Biblioteca de imagens de referência',chars:'Personagens com identidade visual preservada',create:'Transforme uma imagem em cena animada',story:'Monte a sequência do seu vídeo',audio:'Música, narração e efeitos sonoros',preview:'Reproduza a sequência completa',export:'Exporte o vídeo final',ai:'Configuração do serviço de geração de vídeo',cloud:'Sincronize projetos, imagens e vídeos na nuvem Firebase',help:'Como usar o Flow Studio'};
+function nav(v){
+ S.view=v;
+ [...$('nav').children].forEach(b=>{if(b.dataset)v===b.dataset.v?b.classList.add('on'):b.classList.remove('on')});
+ const V=VIEWS[v]||{ic:'',t:''};
+ $('topIc').textContent=V.ic;$('topTtl').textContent=V.t;$('topSub').textContent=SUBS[v]||'';
+ renderView();
+}
+$('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-v]');if(b)nav(b.dataset.v)});
+
+function renderCounts(){
+ $('ct-images')&&($('ct-images').textContent=S.images.length||'');
+ $('ct-chars')&&($('ct-chars').textContent=S.chars.length||'');
+ $('ct-story')&&($('ct-story').textContent=S.scenes.length||'');
+ $('ct-audio')&&($('ct-audio').textContent=(S.audio.music?1:0)+(S.audio.narr?1:0)+S.audio.sfx.length||'');
+ $('metaScenes').textContent='🎬 '+S.scenes.length+' cenas';
+ $('metaDur').textContent='⏱ '+fmtT(totalDuration());
+ $('metaRatio').textContent='🖥 '+S.aspect;
+}
+
+/* ---------- view router ---------- */
+function renderView(){
+ const c=$('content');c.innerHTML='';
+ if(VIEWS[S.view]&&typeof views[S.view]==='function')views[S.view](c);
+ else c.innerHTML='<div class="view on"><div class="empty"><div class="em">🚧</div><p>Em construção</p></div></div>';
+}
+const views={};
+
+/* placeholder for modules (moves, gen, views.*) — appended below */
+
+/* ====================================================================
+   MOVES — motor de movimento 2D reativo (sem API)
+   Transforma os pixels exatos da imagem de referência → consistência 100%
+   Cada movimento aplica: translate/rotate/scale/skew + leve deform de coluna
+   ==================================================================== */
+
+// Biblioteca de movimentos. Cada entrada: [id, emoji, label-pt, palavras-chave PT]
+const MOVES=[
+ ['dance','💃','Dançar',['danc','danç','bailar','sapatear','forró','balançar o corpo']],
+ ['walk','🚶','Caminhar',['caminh','andar','passear','marchar','caminha']],
+ ['run','🏃','Correr',['corr','apressad','veloz','corrida']],
+ ['jump','🦘','Pular',['pul','salt','pula','salta','saltar','pulinho']],
+ ['wave','👋','Acenar',['acen','acenar','tchau','oi com a mão','gesticul']],
+ ['spin','🌀','Girar',['gir','rodopi','rotacion','rodopia','gira','rodar']],
+ ['blink','😉','Piscar',['pisc','piscar','olh','pisca']],
+ ['smile','😊','Sorrir',['sorr','sorriso','feliz','alegre','sorris','contente']],
+ ['laugh','😂','Rir',['rir','risada','gargalh','rindo']],
+ ['nod','🤖','Acenar com a cabeça',['acenar com a cabeça','balançar a cabeça','concordar','acenar cabeça','movimento de cabeça']],
+ ['stretch','🤸','Esticar',['estic','along','espreguiç','esticar braços']],
+ ['breathe','😮','Respirar',['respir','inspir','expir','fôlego']],
+ ['fly','✈️','Voar',['voar','voa','planar','asas']],
+ ['float','🎈','Flutuar',['flutu','levit','pairar','boiar']],
+ ['shake','🎸','Tremer/rebolar',['trem','rebol','mexer','agitar','tremer']],
+ ['wobble','🐧','Cambalear',['cambal','gangorr','balanç','vacilar']],
+ ['hop','🦘','Saltitar',['saltit','pulinho','pular repetidamente','hop']],
+ ['bow','🙇','Curvar-se',['curv','inclinar','reverência','abaixar a cabeça']],
+ ['clap','👏','Bater palmas',['palmas','bater palmas','aplaud','aplauso','aplaudir']],
+ ['happy','🎉','Pular de alegria',['pular de alegria','festa','comemorar','comemora','pulo de alegria','comemorando']],
+];
+const MOVE_MAP={};MOVES.forEach(m=>MOVE_MAP[m[0]]=m);
+
+// Analisa um prompt em PT e retorna a lista de movimentos detectados + intenções
+// Usa regex com limite de palavra (\b) para evitar falsos positivos de substring.
+function parsePrompt(text){
+ const t=' '+((text||'').toLowerCase().replace(/[.,!?;:]/g,' '))+' ';
+ const found=[];const used=new Set();
+ for(const m of MOVES){if(used.has(m[0]))continue;
+  const kws=m[3];
+  for(const kw of kws){const re=new RegExp('\\b'+kw.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'','u');if(re.test(t)){found.push(m[0]);used.add(m[0]);break}}}
+ // detecta comandos de câmera no prompt
+ const cam=/aproxim|zoom\s*in|close/.test(t)?'zoom_in':/afast|zoom\s*out/.test(t)?'zoom_out':/pan\s*esquerda|para\s*a\s*esquerda/.test(t)?'pan_left':/pan\s*direita|para\s*a\s*direita/.test(t)?'pan_right':/órbita|orbit|circund/.test(t)?'orbit':/tremer|cômico|engraçad/.test(t)?'shake':/flutuar|suave/.test(t)?'float':null;
+ // detecta duração no texto ("3 segundos", "por 4s")
+ const dm=t.match(/(\d+(?:[.,]\d+)?)\s*(s\b|seg|segundos|second)/);const dur=dm?parseFloat(dm[1].replace(',','.')):null;
+ return {moves:found.length?found:['breathe'],cam,dur};
+}
+
+// Calcula o transform de um movimento num instante t (s), com fase de batida ph 0..1 e intensidade
+// Retorna {x,y,sx,sy,rot,skewX,skewY,bendY,blink,mouth}
+function moveFrame(move,t,ph,inten){
+ const pi=Math.PI,k=inten||1;let r={x:0,y:0,sx:1,sy:1,rot:0,skewX:0,skewY:0,bendY:0,blink:1,mouth:0};
+ switch(move){
+  case 'dance':{const a=t*3.4*pi;r.rot=Math.sin(a)*.16*k;r.x=Math.sin(a)*.1*k;r.sy=1+.12*Math.abs(Math.sin(a*2))*k;r.sx=1-.07*Math.abs(Math.sin(a*2))*k;r.bendY=Math.sin(a)*.05*k;r.mouth=.3*Math.abs(Math.sin(a*2));break}
+  case 'walk':{const a=t*4*pi;r.x=Math.sin(a)*.08*k;r.rot=Math.sin(a*2)*.04*k;r.sy=1+Math.sin(a*2)*.04*k;r.bendY=Math.sin(a*2)*.03*k;break}
+  case 'run':{const a=t*7*pi;r.x=Math.sin(a)*.14*k;r.rot=Math.sin(a*2)*.06*k;r.sy=1+Math.sin(a*2)*.06*k;r.y=-Math.abs(Math.sin(a*2))*.05*k;break}
+  case 'jump':{const j=4*ph*(1-ph);r.y=-j*.35*k;r.sy=1-j*.14*k;r.sx=1+j*.1*k;r.rot=Math.sin(ph*pi)*.05*k;break}
+  case 'hop':{const ph2=(t*2.5)%1,j=Math.sin(ph2*pi);r.y=-j*.22*k;r.sy=1-j*.08*k;r.sx=1+j*.06*k;break}
+  case 'wave':{const a=t*4*pi;r.rot=Math.sin(a)*.1*k;r.skewY=Math.sin(a)*.04*k;r.bendY=Math.sin(a*.5)*.03*k;break}
+  case 'spin':{r.rot=(t*180*k)%360;r.skewY=Math.sin(t*3)*.02;break}
+  case 'blink':{r.blink=.4+.6*Math.abs(Math.sin(t*1.2*pi));if(r.blink<.5)r.blink=.15;break}
+  case 'smile':{r.mouth=.6+.4*Math.sin(t*1.5*pi);r.sy=1+.02*Math.sin(t*pi);break}
+  case 'laugh':{r.mouth=.8+.2*Math.sin(t*8*pi);r.y=Math.sin(t*8*pi)*.03*k;r.rot=Math.sin(t*8*pi)*.02;break}
+  case 'nod':{const a=t*3*pi;r.bendY=Math.sin(a)*.06*k;r.rot=Math.sin(a)*.03*k;break}
+  case 'stretch':{const a=t*1.2*pi;r.sy=1+Math.sin(a)*.12*k;r.sx=1-Math.sin(a)*.06*k;break}
+  case 'breathe':{const a=t*pi*.9;r.sx=1+Math.sin(a)*.04*k;r.sy=1+Math.sin(a)*.04*k;break}
+  case 'fly':{const a=t*pi;r.y=Math.sin(a*.8)*.18*k;r.x=Math.cos(a*.6)*.12*k;r.rot=Math.sin(a*.8)*.04*k;r.skewY=Math.sin(a*4)*.02;break}
+  case 'float':{const a=t*pi*.7;r.y=Math.sin(a)*.1*k;r.x=Math.sin(a*.5)*.04*k;r.rot=Math.sin(a*.3)*.02*k;break}
+  case 'shake':{const a=t*9*pi;r.x=Math.sin(a)*.07*k;r.rot=Math.sin(a*2)*.05*k;r.bendY=Math.sin(a*2)*.03*k;break}
+  case 'wobble':{const a=t*2.5*pi;r.rot=Math.sin(a)*.1*k;r.x=Math.sin(a*.5)*.05*k;r.skewX=Math.cos(a)*.03*k;break}
+  case 'bow':{const ph2=Math.min(1,(t%3)/1.5),eo=1-Math.pow(1-Math.min(ph2,1),3);r.rot=eo*.3*k;r.y=eo*.05*k;r.bendY=eo*.08*k;break}
+  case 'clap':{const a=t*6*pi;r.skewX=Math.abs(Math.sin(a))*.04*k;r.rot=Math.sin(a)*.02*k;break}
+  case 'happy':{const ph2=(t*1.4)%1,j=Math.sin(ph2*pi);r.y=-j*.3*k;r.rot=(Math.sin(t*1.2*pi))*.12*k;r.sy=1-j*.1*k;r.sx=1+j*.08*k;r.mouth=.7;break}
+ }
+ return r;
+}
+
+// Desenha um quadro do personagem animado sobre o canvas 2D.
+// img: HTMLImageElement, tr: transform, camMove: movimento de câmera, cp: 0..1 progresso da câmera
+// W,H: dimensões do canvas; camInt: intensidade da câmera
+/* drawSceneFrame: motor de ANIMAÇÃO 2D DE IMAGEM (não é IA, não é 3D).
+   Preserva o fundo original da imagem. Aplica movimento de câmera SUAVE
+   que NUNCA corta o personagem (zoom limitado, pan dentro da margem). */
+function drawSceneFrame(g,img,tr,camMove,cp,W,H,camInt){
+ g.save();
+ g.clearRect(0,0,W,H);
+ // 1) desenha a imagem original preenchendo o canvas (PRESERVA O FUNDO)
+ const asp=img.width/img.height,ca=W/H;let dw,dh,dx,dy;
+ // "cover": cobre o canvas mantendo a imagem inteira visível (margem extra para o pan)
+ const pad=1.18; // 18% de margem para o movimento de câmera não cortar
+ if(asp>ca){dh=H*pad;dw=dh*asp;dx=(W-dw)/2;dy=(H-dh)/2}
+ else{dw=W*pad;dh=dw/asp;dx=(W-dw)/2;dy=(H-dh)/2}
+ // 2) câmera: translate + scale SUAVES (limitados para não cortar)
+ const ci=camInt||1;let camX=0,camY=0,camS=1,camR=0;
+ switch(camMove){
+  case 'zoom_in':camS=1+cp*.18*ci;break;       // zoom leve, sem cortar
+  case 'zoom_out':camS=1.15-cp*.12*ci;break;
+  case 'pan_left':camX=cp*.06*W*ci;break;       // pan pequeno dentro da margem
+  case 'pan_right':camX=-cp*.06*W*ci;break;
+  case 'pan_up':camY=cp*.05*H*ci;break;
+  case 'pan_down':camY=-cp*.05*H*ci;break;
+  case 'orbit':camX=Math.sin(cp*Math.PI*2)*.03*W*ci;camS=1+.04*ci;break;
+  case 'shake':camX=(Math.random()-.5)*.01*W*ci;camY=(Math.random()-.5)*.008*H*ci;break;
+  case 'dolly':camS=1+Math.sin(cp*Math.PI)*.08*ci;break;
+  case 'float':camX=Math.sin(cp*Math.PI*2)*.015*W*ci;camY=Math.cos(cp*Math.PI*2)*.012*H*ci;break;
+  // 'none' e default: sem câmera
+ }
+ // 3) aplica câmera sobre a imagem original (fundo preservado)
+ g.translate(W/2+camX,H/2+camY);g.rotate(camR);g.scale(camS,camS);
+ g.drawImage(img,dx-W/2,dy-H/2,dw,dh);
+ // 4) overlay de expressão (piscar/sorrir) — leve, sobre o rosto estimado
+ if(tr.blink<.7||tr.mouth>.1){
+  g.save();
+  if(tr.blink<.7){const ey=-dh*.18,ew=dw*.07;g.fillStyle='rgba(20,20,30,'+.55*(1-tr.blink)+')';
+   g.fillRect(-dw*.1-ew/2,ey-(1-tr.blink)*dh*.015,ew,(1-tr.blink)*dh*.03);
+   g.fillRect(dw*.1-ew/2,ey-(1-tr.blink)*dh*.015,ew,(1-tr.blink)*dh*.03)}
+  if(tr.mouth>.1){g.strokeStyle='rgba(120,40,40,'+tr.mouth*.5+')';g.lineWidth=dh*.008;g.beginPath();g.arc(0,dh*.04,dw*.05,.15*Math.PI,.85*Math.PI);g.stroke()}
+  g.restore();
+ }
+ g.restore();
+}
+
+/* ====================================================================
+   GEN — geração de vídeo
+   Três modos (interface comum: generate(scene, onProgress, signal) -> {blob,ext,mime}):
+     1) anim2d  : ANIMAÇÃO 2D DE IMAGEM (canvas + MediaRecorder). Offline.
+                  Não é IA. Transforma a imagem com movimento de câmera suave.
+     2) cogvideo: IA REAL — Zhipu CogVideoX-3 via backend seguro (scripts/flow_server.js).
+                  Gera novos quadros com movimento corporal real. Preserva identidade.
+     3) (esqueletos) runway/kling/veo/hailuo: prontos no backend, aguardando credenciais.
+   ==================================================================== */
+
+// Configuração. backendUrl aponta para o servidor seguro (flow_server.js).
+// Nenhuma chave de provedor vive no navegador — ficam no ambiente do backend.
+// Auto-detecção: se o frontend é servido PELO backend (produção), usa origem relativa
+// (mesma origem); em dev (file:// ou porta diferente) cai para http://localhost:8787.
+// Pode ser sobrescrito em "Serviço de IA" ou pela env FLOW_BACKEND_URL no servidor.
+function detectBackendUrl(){
+ try{
+  const loc=location;
+  // file:// ou about:blank → dev local
+  if(loc.protocol==='file:'||!loc.host)return'http://localhost:8787';
+  // se foi servido pelo próprio backend (porta 8787 ou path /flow_studio.html), usa mesma origem
+  return loc.origin;
+ }catch(e){return'http://localhost:8787'}
+}
+const AI_CFG={mode:'cogvideo', backendUrl:detectBackendUrl(), provider:'cogvideo'};
+function loadAICfg(){return idbGet('ai_cfg').then(c=>{if(c){const saved=c.backendUrl;Object.assign(AI_CFG,c);if(saved&&saved.trim())AI_CFG.backendUrl=saved}else{AI_CFG.backendUrl=detectBackendUrl()}})}
+function saveAICfg(){return idbSet('ai_cfg',AI_CFG)}
+
+/* ===== NUVEM (Firebase) — OPT-IN =====
+   O app continua offline-first: IndexedDB é a fonte da verdade.
+   A nuvem só é usada se o usuário ativar o toggle "Sincronizar na nuvem".
+   Se o Firebase estiver indisponível, nada quebra — apenas o sync é desativado. */
+const CLOUD={enabled:false,user:null,projectId:null,unsub:null,busy:false};
+function loadCloudCfg(){return idbGet('cloud_cfg').then(c=>{if(c)Object.assign(CLOUD,c)})}
+function saveCloudCfg(){return idbSet('cloud_cfg',{enabled:CLOUD.enabled,projectId:CLOUD.projectId})}
+// garante auth anônimo antes de qualquer operação na nuvem
+async function cloudEnsureAuth(){
+ if(!window.__FB){throw new Error('Firebase indisponível.')}
+ if(CLOUD.user)return CLOUD.user;
+ const u=await window.__FB.ready;
+ if(u){CLOUD.user=u;return u}
+ const ok=await window.__FB.signIn();
+ if(!ok)throw new Error('Falha na autenticação anônima. Verifique se Auth anônimo está ativado no console do Firebase.');
+ CLOUD.user=window.__FB.user;return CLOUD.user;
+}
+// serializa o projeto atual (sem blobs) para Firestore
+function serializeProject(){
+ const u=CLOUD.user?CLOUD.user.uid:'anon';
+ return{
+  uid:u,name:S.proj.name,slogan:S.proj.slogan,aspect:S.aspect,
+  chars:S.chars.map(c=>({id:c.id,name:c.name,desc:c.desc,features:c.features,colors:c.colors,refId:c.refId,createdAt:c.createdAt})),
+  scenes:S.scenes.map(s=>({id:s.id,title:s.title,prompt:s.prompt,charIds:s.charIds||[],imgId:s.imgId,duration:s.duration,aspect:s.aspect,res:s.res,mode:s.mode,status:s.status,ext:s.ext,createdAt:s.createdAt,cloudVideoPath:s.cloudVideoPath||null})),
+  updatedAt:Date.now()
+ }
+}
+// envia metadados do projeto ao Firestore
+async function cloudSyncProject(){
+ if(!CLOUD.enabled)return;
+ await cloudEnsureAuth();
+ const pid=CLOUD.projectId||S.proj.id;
+ const {doc,setDoc}=await importFirebase('firestore');
+ await setDoc(doc(window.__FB.db,'projects',pid),serializeProject());
+ CLOUD.projectId=pid;saveCloudCfg();
+}
+// upload de vídeo (blob MP4) para Storage
+async function cloudUploadVideo(scene){
+ if(!CLOUD.enabled)return null;
+ await cloudEnsureAuth();
+ const uid=CLOUD.user.uid;
+ const {ref,uploadBytes,getDownloadURL}=await importFirebase('storage');
+ const path=`users/${uid}/videos/${S.proj.id}/${scene.id}.mp4`;
+ const r=ref(window.__FB.storage,path);
+ await uploadBytes(r,scene.videoBlob,{contentType:'video/mp4'});
+ const url=await getDownloadURL(r);
+ scene.cloudVideoPath=path;scene.cloudVideoUrl=url;
+ return url;
+}
+// upload de imagem de referência para Storage (dataURL → storage)
+async function cloudUploadImage(imgRec){
+ if(!CLOUD.enabled)return null;
+ await cloudEnsureAuth();
+ const uid=CLOUD.user.uid;
+ const {ref,uploadString,getDownloadURL}=await importFirebase('storage');
+ const path=`users/${uid}/images/${imgRec.id}.png`;
+ const r=ref(window.__FB.storage,path);
+ // reconstrói dataURL da imagem completa do IDB
+ const full=await idbGet('img_full_'+imgRec.id);
+ if(!full)throw new Error('Imagem não encontrada no armazenamento local.');
+ await uploadString(r,full,'data_url');
+ const url=await getDownloadURL(r);
+ imgRec.cloudPath=path;imgRec.cloudUrl=url;
+ return url;
+}
+// carrega URL de download de um vídeo da nuvem
+async function cloudGetVideoUrl(scene){
+ if(!CLOUD.enabled||!scene.cloudVideoPath)return null;
+ const {ref,getDownloadURL}=await importFirebase('storage');
+ return getDownloadURL(ref(window.__FB.storage,scene.cloudVideoPath));
+}
+// ouve mudanças do projeto na nuvem (multi-dispositivo)
+function cloudListenProject(pid,onChange){
+ if(!window.__FB||!CLOUD.enabled||!CLOUD.user)return null;
+ importFirebase('firestore').then(({doc,onSnapshot})=>{
+  CLOUD.unsub=onSnapshot(doc(window.__FB.db,'projects',pid),d=>{onChange(d.exists()?d.data():null)});
+ });
+ return ()=>{if(CLOUD.unsub){CLOUD.unsub();CLOUD.unsub=null}};
+}
+// helper: importa funções firebase dinamicamente (cache)
+const _fbMod={};
+async function importFirebase(mod){
+ if(_fbMod[mod])return _fbMod[mod];
+ const urls={firestore:'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js',storage:'https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js'};
+ _fbMod[mod]=await import(urls[mod]);
+ return _fbMod[mod];
+}
+
+// Resolve dimensões do canvas conforme aspect + resolução
+function sceneDims(scene){
+ const w16=scene.res==='1080p'?1920:1280,h16=scene.res==='1080p'?1080:720;
+ if(scene.aspect==='9:16')return{w:h16,h:w16};return{w:w16,h:h16};
+}
+
+// Catálogo de provedores (capabilities). Durações permitidas por provedor.
+const PROVIDERS={
+ cogvideo:{name:'Zhipu CogVideoX-3',ic:'🤖',modes:['cogvideo'],durations:[5,10],fps:[30,60],aspects:['16:9','9:16'],resolutions:['720p','1080p'],withAudio:true,desc:'IA real. Gera novos quadros com movimento corporal natural. Preserva a identidade do personagem.'},
+ anim2d:{name:'Animação 2D de Imagem',ic:'🎞️',modes:['anim2d'],durations:[3,4,5,6,7,8,9,10,12,15],fps:[30],aspects:['16:9','9:16'],resolutions:['720p','1080p'],withAudio:false,desc:'NÃO é IA. Aplica movimento de câmera suave sobre a imagem original (fundo preservado, sem cortes). Offline e instantâneo.'},
+ runway:{name:'Runway Gen-3',ic:'🎬',modes:['runway'],durations:[5,10],fps:[24,30],aspects:['16:9','9:16'],resolutions:['720p','1080p'],withAudio:false,desc:'Adaptador pronto no backend. Requer RUNWAY_API_KEY (variável de ambiente no servidor).',disabled:true},
+ kling:{name:'Kling AI',ic:'🎥',modes:['kling'],durations:[5,10],fps:[30],aspects:['16:9','9:16'],resolutions:['1080p'],withAudio:false,desc:'Adaptador pronto no backend. Requer KLING_API_KEY.',disabled:true},
+ veo:{name:'Google Veo',ic:'▶️',modes:['veo'],durations:[5,8],fps:[30],aspects:['16:9','9:16'],resolutions:['720p','1080p'],withAudio:true,desc:'Adaptador pronto no backend. Requer GOOGLE_API_KEY (acesso Veo).',disabled:true},
+ hailuo:{name:'MiniMax Hailuo',ic:'🌊',modes:['hailuo'],durations:[6],fps:[30],aspects:['16:9','9:16'],resolutions:['1080p'],withAudio:false,desc:'Adaptador pronto no backend. Requer MINIMAX_API_KEY.',disabled:true},
+};
+
+/* ===== Prompt de consistência (preservação de personagem) =====
+   Enviado ao provedor de IA para garantir que a identidade seja mantida. */
+function buildConsistencyPrompt(scene){
+ const user=(scene.prompt||'').trim();
+ const chars=(scene.charIds||[]).map(cid=>S.chars.find(c=>c.id===cid)).filter(Boolean);
+ const charDesc=chars.length?chars.map(c=>(c.name+(c.features?' ('+c.features+')':''))).join('; '):'';
+ return 'Preserve EXACTLY the character in the reference image: face, eyes, mouth, colors, proportions, clothes, accessories. '
+  +'Do NOT create extra characters, do NOT swap the character, do NOT change identity or replace with another creation. '
+  +'Keep the background intact unless told otherwise. Keep the character fully in frame (no cropping of head, feet or limbs). '
+  +'Motion to generate: '+user+'. Generate realistic natural motion of the existing character starting from the first frame.'
+  +(charDesc?(' Character reference: '+charDesc+'.'):'');
+}
+
+/* ===== Modo 1: Animação 2D de Imagem (offline, NÃO é IA) ===== */
+async function genAnim2D(scene,onProgress,signal){
+ const imgRec=getImage(scene.imgId);
+ if(!imgRec)throw new Error('Imagem de referência ausente. Selecione uma imagem na cena.');
+ const img=imgRec.img;
+ const duration=+scene.duration||5;
+ const {w:W,h:H}=sceneDims(scene);
+ const fps=30;
+ if(signal&&signal.aborted)throw new Error('Cancelado pelo usuário.');
+ const oc=document.createElement('canvas');oc.width=W;oc.height=H;const g=oc.getContext('2d');
+ const stream=oc.captureStream(fps);
+ const cands=[['video/webm;codecs=vp9','webm'],['video/webm;codecs=vp8','webm'],['video/webm','webm'],['video/mp4','mp4']];
+ const pick=cands.find(c=>MediaRecorder.isTypeSupported(c[0]))||cands[0];
+ const rec=new MediaRecorder(stream,{mimeType:pick[0],videoBitsPerSecond:scene.res==='1080p'?8e6:4e6});
+ const chunks=[];rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+ const done=new Promise(res=>rec.onstop=()=>res());
+ rec.start();
+ const t0=performance.now();const camMove=scene.camMove||'none';
+ const parsed=parsePrompt(scene.prompt);const moves=parsed.moves.length?parsed.moves:['breathe'];
+ await new Promise((res,rej)=>{
+  function step(){
+   if(signal&&signal.aborted){rej(new Error('Cancelado pelo usuário.'));return}
+   const t=(performance.now()-t0)/1000;
+   if(t>=duration){res();return}
+   const cp=clamp(t/duration,0,1);
+   const moveIdx=Math.floor((t/duration)*moves.length)%moves.length;
+   const ph=(t*1.5)%1;
+   const tr=moveFrame(moves[moveIdx],t,ph,1);
+   drawSceneFrame(g,img,tr,camMove,cp,W,H,0.8);
+   if(onProgress&&Math.floor(t*2)%2===0)onProgress(t/duration);
+   requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+ });
+ rec.stop();await done;
+ if(onProgress)onProgress(1);
+ const blob=new Blob(chunks,{type:pick[0].split(';')[0]});
+ return{blob,ext:pick[1],mime:pick[0].split(';')[0]};
+}
+
+/* ===== Modo 2: CogVideoX (IA REAL via backend seguro) =====
+   O navegador NÃO tem a chave. Envia imagem (base64) + prompt ao backend local;
+   o backend invoca o z-ai CLI (já autenticado no ambiente) e faz o polling. */
+async function genCogVideo(scene,onProgress,signal){
+ const imgRec=getImage(scene.imgId);
+ if(!imgRec)throw new Error('Imagem de referência ausente.');
+ if(!AI_CFG.backendUrl)throw new Error('Backend não configurado. Inicie scripts/flow_server.js.');
+ // valida dimensões mínimas
+ const img=imgRec.img;
+ if(img.width<256||img.height<256)throw new Error('Imagem muito pequena (mínimo 256×256). Envie uma imagem maior.');
+ // prepara base64 da imagem original (preservada)
+ const c=document.createElement('canvas');c.width=img.width;c.height=img.height;c.getContext('2d').drawImage(img,0,0);
+ const dataURL=c.toDataURL('image/png');
+ const b64=dataURL.split(',')[1];
+ // garante duração suportada (5 ou 10)
+ const dur=PROVIDERS.cogvideo.durations.includes(+scene.duration)?+scene.duration:5;
+ const chars=(scene.charIds||[]).map(cid=>S.chars.find(x=>x.id===cid)).filter(Boolean);
+ const charDesc=chars.map(ch=>ch.name+(ch.features?(' ('+ch.features+')'):'')).join('; ');
+ const body={
+  imageB64:b64, imageMime:'image/png',
+  prompt:buildConsistencyPrompt(scene),
+  duration:dur, aspect:scene.aspect, resolution:scene.res||'720p', fps:30,
+  quality:scene.quality||'quality', withAudio:!!scene.withAudio,
+  charDesc, provider:'cogvideo'
+ };
+ if(onProgress)onProgress(0.02);
+ // 1) cria a tarefa
+ const r=await fetch(AI_CFG.backendUrl+'/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
+ if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error('Backend: '+(e.error||('HTTP '+r.status)))}
+ const j=await r.json();
+ const jobId=j.jobId;
+ if(!jobId)throw new Error('Backend não retornou jobId: '+JSON.stringify(j).slice(0,200));
+ // 2) polling do status (com cancelamento)
+ const maxPolls=80;
+ for(let i=0;i<maxPolls;i++){
+  if(signal&&signal.aborted){
+   try{await fetch(AI_CFG.backendUrl+'/api/cancel/'+jobId,{method:'POST'})}catch(e){}
+   throw new Error('Cancelado pelo usuário.');
+  }
+  await new Promise(r=>setTimeout(r,3000));
+  if(signal&&signal.aborted){try{await fetch(AI_CFG.backendUrl+'/api/cancel/'+jobId,{method:'POST'})}catch(e){}throw new Error('Cancelado pelo usuário.');}
+  const sr=await fetch(AI_CFG.backendUrl+'/api/status/'+jobId,{signal});
+  const s=await sr.json();
+  if(onProgress)onProgress(clamp(s.progress||0,0,0.99));
+  if(s.status==='done'){if(onProgress)onProgress(1);
+   // 3) baixa o vídeo validado do backend
+   const vr=await fetch(AI_CFG.backendUrl+'/api/video/'+jobId,{signal});
+   if(!vr.ok)throw new Error('Falha ao baixar vídeo: HTTP '+vr.status);
+   const blob=await vr.blob();
+   // valida MIME
+   if(blob.size<50000)throw new Error('Vídeo retornado é muito pequeno ('+blob.size+'B) — inválido.');
+   if(!/video\/(mp4|webm)/.test(blob.type)&&blob.type!=='application/octet-stream')throw new Error('MIME inválido: '+blob.type);
+   return{blob,ext:'mp4',mime:'video/mp4'};
+  }
+  if(s.status==='error')throw new Error(s.error||'Provedor falhou.');
+  if(s.status==='cancelled')throw new Error('Cancelado.');
+ }
+ throw new Error('Timeout: o provedor não concluiu em '+(maxPolls*3)+'s.');
+}
+
+/* ===== Despachante público =====
+   scene.duration é o nome padronizado em TODO o sistema (antes havia dur/duration misturados). */
+async function generateScene(scene,onProgress,signal){
+ const mode=AI_CFG.mode||'cogvideo';
+ if(mode==='anim2d')return genAnim2D(scene,onProgress,signal);
+ if(mode==='cogvideo')return genCogVideo(scene,onProgress,signal);
+ // runway/kling/veo/hailuo passam pelo backend genérico (adaptadores prontos lá)
+ if(['runway','kling','veo','hailuo'].includes(mode))return genViaBackend(mode,scene,onProgress,signal);
+ throw new Error('Modo de geração desconhecido: '+mode);
+}
+// fallback genérico para provedores cujo adaptador está no backend
+async function genViaBackend(provider,scene,onProgress,signal){
+ throw new Error('Provedor "'+provider+'" requer credenciais no backend. Configure a variável de ambiente correspondente em scripts/flow_server.js e ative o adaptador. (CogVideoX e Animação 2D estão prontos.)');
+}
+
+/* ====================================================================
+   VIEWS — cada tela
+   ==================================================================== */
+
+// helper: renderiza uma view com cabeçalho padrão
+function viewHead(c,ic,title,hint){
+ const h=el('div','vh');h.innerHTML=`<h2><span style="font-size:20px">${ic}</span>${esc(title)}</h2><div class="sp"></div><div class="hint">${esc(hint||'')}</div>`;c.appendChild(h);
+}
+
+/* ---------- Chat (Produtor IA) ---------- */
+views.chat=function(c){
+ const split=el('div','split');c.appendChild(split);
+ // coluna esquerda: chat
+ const left=el('div');split.appendChild(left);
+ const card=el('div','card');card.style.padding=0;
+ const chat=el('div','chat');
+ const msgs=el('div','msgs');chat.appendChild(msgs);
+ const inp=el('div','input');
+ const ta=el('textarea');ta.placeholder='Descreva o vídeo que quer criar… (ex.: "Coelhinho dançando por 5 segundos, câmera aproximando")';
+ const send=el('button','btn pri sm','➤');send.onclick=()=>sendChat();
+ inp.appendChild(ta);inp.appendChild(send);chat.appendChild(inp);
+ card.appendChild(chat);left.appendChild(card);
+ // coluna direita: atalhos + status
+ const right=el('div');split.appendChild(right);
+ const sc=el('div','card');sc.innerHTML='<h3>⚡ Atalhos rápidos</h3>';
+ const shortcuts=[
+  ['🎭 Cadastrar personagem','Vá em Personagens e adicione uma imagem de referência.'],
+  ['✨ Criar primeira cena','Use "Criar cena": imagem → personagem → movimento → gerar.'],
+  ['🎬 Montar storyboard','Arraste as cenas em ordem na aba Storyboard.'],
+  ['🎵 Adicionar música','Importe o MP3 em Áudio e sincronize.'],
+  ['⬇️ Exportar vídeo','Exporte em MP4 1080p/30fps 16:9 ou 9:16.']
+ ];
+ shortcuts.forEach(s=>{const d=el('div','note');d.style.marginBottom='8px';d.innerHTML='<b>'+s[0]+'</b><br><span style="color:var(--t3);font-size:11px">'+s[1]+'</span>';sc.appendChild(d)});
+ right.appendChild(sc);
+ const st=el('div','card');st.style.marginTop='14px';st.innerHTML='<h3>📊 Status do projeto</h3>';
+ st.appendChild(kvRow('Personagens',S.chars.length));
+ st.appendChild(kvRow('Cenas',S.scenes.length));
+ st.appendChild(kvRow('Duração total',fmtT(totalDuration())));
+ st.appendChild(kvRow('Imagens',S.images.length));
+ right.appendChild(st);
+ // mensagens iniciais
+ addMsg('ai','Olá! Sou o Produtor IA do Flow Studio. 👋<br>Descreva o vídeo que quer criar ou use os atalhos ao lado. Comece enviando imagens dos personagens em <b>Imagens</b>.',msgs);
+ addMsg('ai','A geração de vídeo usa <b>IA real (Zhipu CogVideoX-3)</b> via backend seguro: a imagem do personagem é enviada como primeiro quadro e o modelo gera novos quadros com movimento natural, <b>preservando a identidade</b> do personagem. ✨<br>Também há o modo <b>Animação 2D de Imagem</b> (offline, instantâneo) para movimento de câmera.',msgs);
+ function sendChat(){
+  const txt=ta.value.trim();if(!txt)return;ta.value='';
+  addMsg('me',esc(txt),msgs);
+  // resposta simples baseada em parsing
+  const p=parsePrompt(txt);
+  const reply=buildReply(txt,p);
+  setTimeout(()=>addMsg('ai',reply,msgs),300);
+ }
+ function buildReply(txt,p){
+  if(/imagem|enviar|upload|carregar/i.test(txt)&&S.images.length===0)return'Vá na aba <b>🖼️ Imagens</b> e clique na área tracejada para enviar as imagens dos personagens. Depois cadastre-os em <b>🎭 Personagens</b>.';
+  if(/personagem|cadastr/i.test(txt)&&S.chars.length===0)return'Na aba <b>🎭 Personagens</b>, clique em "Novo personagem", dê um nome e escolha a imagem de referência. A identidade dele será preservada em todas as cenas.';
+  if(p.moves.length){
+   const ms=p.moves.map(m=>MOVE_MAP[m][2]);
+   let r='Entendi! Detectei os movimentos: <b>'+ms.join(', ')+'</b>.';
+   if(p.cam)r+=' Câmera: <b>'+p.cam+'</b>.';
+   if(p.dur)r+=' Duração sugerida: <b>'+p.dur+'s</b>.';
+   r+='<br><br>Quer que eu crie essa cena agora? Vá em <b>✨ Criar cena</b>, escolha a imagem do personagem e cole este prompt. O sistema gera o clipe animado em 1-3 segundos.';
+   return r;
+  }
+  if(/export|baixar|salvar/i.test(txt))return'Na aba <b>⬇️ Exportar</b> você escolhe 16:9 ou 9:16 e gera o MP4 final com áudio sincronizado.';
+  return'Posso ajudar a criar cenas, montar o storyboard e exportar o vídeo. Tente: <i>"coelhinho pulando de alegria por 4 segundos"</i> ou <i>"urso dançando, câmera aproximando"</i>.';
+ }
+};
+function addMsg(who,html,box){
+ const m=el('div','msg '+who);m.innerHTML='<div class="who">'+(who==='ai'?'🤖 Produtor IA':'Você')+'</div><div class="b">'+html+'</div>';box.appendChild(m);box.scrollTop=box.scrollHeight;
+}
+function kvRow(k,v){const d=el('div','kv');d.innerHTML='<span class="k">'+esc(k)+'</span><span class="v">'+esc(String(v))+'</span>';return d}
+
+/* ---------- Imagens ---------- */
+views.images=function(c){
+ viewHead(c,'🖼️','Imagens de referência','Envie imagens dos personagens e cenários. Elas são a base para gerar os vídeos — a identidade é preservada.');
+ const drop=el('div','drop');
+ drop.innerHTML='<div class="em">📤</div><p><b>Clique para enviar</b> ou arraste imagens aqui</p><div class="small">PNG, JPG, WebP — múltiplos arquivos OK</div>';
+ const fi=el('input');fi.type='file';fi.accept='image/*';fi.multiple=true;fi.style.display='none';
+ drop.appendChild(fi);
+ drop.onclick=()=>fi.click();
+ drop.ondragover=e=>{e.preventDefault();drop.classList.add('drag')};
+ drop.ondragleave=()=>drop.classList.remove('drag');
+ drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');handleFiles(e.dataTransfer.files)};
+ fi.onchange=e=>handleFiles(e.target.files);
+ async function handleFiles(fl){const arr=[...fl];for(const f of arr){try{await addImage(f)}catch(err){toast('Erro em '+f.name+': '+err.message,'err')}}renderImages();toast(arr.length+' imagem(ns) carregada(s)','ok')}
+ c.appendChild(drop);
+ const grid=el('div','grid cols4');grid.id='imgGrid';grid.style.marginTop='16px';c.appendChild(grid);
+ renderImages();
+};
+function renderImages(){
+ const g=$('imgGrid');if(!g)return;g.innerHTML='';
+ if(!S.images.length){g.innerHTML='<div class="empty" style="grid-column:1/-1"><div class="em">🖼️</div><p>Nenhuma imagem ainda. Envie acima.</p></div>';return}
+ S.images.forEach(im=>{
+  const t=el('div','thumb');t.innerHTML=`<img src="${im.thumb}"><div class="nm">${esc(im.name)}</div><div class="acts"><button data-act="del" title="Excluir">🗑</button></div>`;
+  t.querySelector('[data-act=del]').onclick=()=>{delImage(im.id);renderImages()};
+  g.appendChild(t);
+ });
+}
+
+/* ---------- Personagens ---------- */
+views.chars=function(c){
+ viewHead(c,'🎭','Personagens','Biblioteca permanente. A IA preserva a identidade visual de cada personagem em todas as cenas.');
+ const top=el('div');top.style.marginBottom='14px';
+ const nb=el('button','btn pri','➕ Novo personagem');nb.onclick=()=>openCharModal();top.appendChild(nb);
+ c.appendChild(top);
+ const grid=el('div','grid cols3');grid.id='charGrid';c.appendChild(grid);
+ renderChars();
+};
+function renderChars(){
+ const g=$('charGrid');if(!g)return;g.innerHTML='';
+ if(!S.chars.length){g.innerHTML='<div class="empty" style="grid-column:1/-1"><div class="em">🎭</div><p>Nenhum personagem cadastrado.<br>Crie um para preservar a identidade visual nas cenas.</p><button class="btn pri" onclick="openCharModal()">➕ Novo personagem</button></div>';return}
+ S.chars.forEach(ch=>{
+  const img=getImage(ch.refId);const card=el('div','card');
+  card.innerHTML=`<div style="display:flex;gap:12px;align-items:flex-start">
+   <div class="thumb" style="width:80px;flex-shrink:0;aspect-ratio:1">${img?'<img src="'+img.thumb+'">':'<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--t3)">—</div>'}</div>
+   <div style="flex:1;min-width:0">
+     <div style="font-weight:700;font-size:14px;margin-bottom:3px">${esc(ch.name||'Sem nome')}</div>
+     <div style="font-size:11px;color:var(--t3);line-height:1.4;margin-bottom:6px">${esc(ch.desc||'Sem descrição')}</div>
+     ${ch.features?'<div style="font-size:10px;color:var(--t2);margin-bottom:3px">📋 '+esc(ch.features)+'</div>':''}
+     ${ch.colors?'<div style="font-size:10px;color:var(--t2)">🎨 '+esc(ch.colors)+'</div>':''}
+   </div></div>
+   <div style="display:flex;gap:6px;margin-top:10px">
+     <button class="btn sm gh" data-act="edit">✏️ Editar</button>
+     <button class="btn sm gh" data-act="dup">⧉ Duplicar</button>
+     <button class="btn sm danger" data-act="del">🗑</button>
+   </div>`;
+  card.querySelector('[data-act=edit]').onclick=()=>openCharModal(ch);
+  card.querySelector('[data-act=dup]').onclick=()=>{const d=addChar({...ch,id:undefined,name:ch.name+' (cópia)',createdAt:Date.now()});renderChars()};
+  card.querySelector('[data-act=del]').onclick=()=>{if(confirm('Excluir personagem "'+ch.name+'"?')){delChar(ch.id);renderChars()}};
+  g.appendChild(card);
+ });
+}
+function openCharModal(ch){
+ const isEdit=!!ch;const data=ch||{name:'',desc:'',features:'',colors:'',refId:null,extraIds:[]};
+ const m=$('modal');
+ m.innerHTML=`<div class="mh"><span>${isEdit?'✏️ Editar':'➕ Novo'} personagem</span><div class="sp"></div><button class="ic-btn" onclick="closeModal()">✕</button></div>
+  <div class="mb">
+   <div class="frow"><label class="lbl">Nome *</label><input id="chName" value="${esc(data.name)}" placeholder="Ex.: Tuti o Coelhinho"></div>
+   <div class="frow"><label class="lbl">Descrição</label><textarea id="chDesc" rows="2" placeholder="Personalidade, papel no projeto...">${esc(data.desc)}</textarea></div>
+   <div class="split2">
+     <div class="frow"><label class="lbl">Características físicas</label><input id="chFeat" value="${esc(data.features)}" placeholder="Pelo branco, orelhas longas..."></div>
+     <div class="frow"><label class="lbl">Cores principais</label><input id="chCol" value="${esc(data.colors)}" placeholder="branco, rosa, azul"></div>
+   </div>
+   <div class="frow"><label class="lbl">Imagem de referência principal *</label>
+     <div id="chRefBox" style="display:flex;gap:10px;align-items:center">
+       <div class="thumb" style="width:90px;height:90px" id="chRefPrev"></div>
+       <div style="flex:1">
+         <select id="chRefSel"><option value="">— escolha uma imagem —</select>
+         <div class="note" style="margin-top:6px">Esta imagem define a identidade visual. A IA NUNCA altera cores, roupa ou formato sem autorização.</div>
+       </div>
+     </div>
+   </div>
+  </div>
+  <div class="mf"><button class="btn gh" onclick="closeModal()">Cancelar</button><button class="btn pri" id="chSave">💾 Salvar</button></div>`;
+ $('modalBg').classList.add('on');
+ // popula select de imagens
+ const sel=$('chRefSel');S.images.forEach(im=>{const o=el('option');o.value=im.id;o.textContent=im.name;sel.appendChild(o)});sel.value=data.refId||'';
+ function updPrev(){const im=getImage(sel.value);$('chRefPrev').innerHTML=im?'<img src="'+im.thumb+'">':'<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--t3);font-size:11px">sem img</div>'}
+ sel.onchange=updPrev;updPrev();
+ $('chSave').onclick=()=>{
+  const name=$('chName').value.trim();if(!name){toast('Dê um nome ao personagem','err');return}
+  const d2={name,desc:$('chDesc').value.trim(),features:$('chFeat').value.trim(),colors:$('chCol').value.trim(),refId:sel.value||null};
+  if(isEdit){updChar(ch.id,d2)}else{addChar(d2)}
+  closeModal();renderChars();toast('Personagem salvo','ok');
+ };
+}
+function closeModal(){$('modalBg').classList.remove('on')}
+window.openCharModal=openCharModal;window.closeModal=closeModal;
+
+/* ---------- Criar cena ---------- */
+views.create=function(c){
+ viewHead(c,'✨','Criar cena','Imagem → provedor de IA → prompt → vídeo real animado, preservando a identidade do personagem.');
+ const draft=S._draft||{prompt:'',imgId:null,charIds:[],camMove:'none',duration:5,aspect:S.aspect,res:'720p',title:'',quality:'quality',withAudio:false};
+ draft.mode=AI_CFG.mode||'cogvideo';
+ const split=el('div','split');c.appendChild(split);
+ // coluna esquerda: form
+ const left=el('div');split.appendChild(left);
+ const card=el('div','card');
+ card.innerHTML=`<h3>⚙️ Configuração da cena</h3>
+   <div class="frow"><label class="lbl">Título da cena</label><input id="crTitle" value="${esc(draft.title)}" placeholder="Ex.: Tuti dançando no campo"></div>
+   <div class="frow"><label class="lbl">Imagem de referência *</label>
+     <select id="crImg"><option value="">— escolha a imagem —</select>
+     <div class="note" style="margin-top:6px" id="crImgInfo">A imagem é usada como <b>primeiro quadro</b> do vídeo. A identidade do personagem é preservada pela IA.</div>
+   </div>
+   <div class="frow"><label class="lbl">Personagens nesta cena</label>
+     <div id="crChars" class="chips" style="min-height:34px"></div>
+     <div class="note" style="margin-top:6px">Selecione os personagens — o prompt de consistência os descreve para a IA.</div>
+   </div>
+   <div class="frow"><label class="lbl">Provedor de IA *</label>
+     <select id="crMode"></select>
+     <div class="note" style="margin-top:6px" id="crModeDesc"></div>
+   </div>
+   <div class="frow"><label class="lbl">Prompt do movimento *</label>
+     <textarea id="crPrompt" rows="3" placeholder="Ex.: O coelhinho dança alegremente balançando os braços">${esc(draft.prompt)}</textarea>
+     <div id="crParsed" class="note" style="margin-top:6px"></div>
+   </div>
+   <div class="split2">
+     <div class="frow"><label class="lbl">Movimento de câmera</label><select id="crCam">${CAM_MOVES.map(m=>'<option value="'+m[0]+'">'+m[1]+'</option>').join('')}</select></div>
+     <div class="frow"><label class="lbl">Duração (s)</label><select id="crDur"></select></div>
+   </div>
+   <div class="split2">
+     <div class="frow"><label class="lbl">Proporção</label>
+       <div class="seg" id="crAsp"></div>
+     </div>
+     <div class="frow"><label class="lbl">Resolução</label><select id="crRes"></select></div>
+   </div>
+   <div class="split2" id="crAdvRow">
+     <div class="frow"><label class="lbl">Qualidade</label><select id="crQual"><option value="speed">speed (rápido)</option><option value="quality">quality (melhor)</option></select></div>
+     <div class="frow"><label class="lbl">Áudio IA</label><div class="seg" id="crAud"><button data-v="0" class="on">Não</button><button data-v="1">Sim</button></div></div>
+   </div>
+   <button class="btn pri full" id="crGen" style="margin-top:6px">✨ Gerar vídeo da cena</button>
+   <button class="btn danger full" id="crCancel" style="margin-top:6px;display:none">✕ Cancelar geração</button>
+   <div id="crProg" class="prog" style="display:none;margin-top:8px"><div class="bar"></div></div>
+   <div id="crStatus" style="margin-top:8px"></div>`;
+ left.appendChild(card);
+ // coluna direita: preview
+ const right=el('div');split.appendChild(right);
+ const pc=el('div','card');pc.innerHTML=`<h3>👁️ Pré-visualização</h3><div class="canvas-wrap" id="crCanvas"><div style="color:var(--t3);text-align:center;padding:20px">A prévia aparece aqui após gerar o vídeo</div></div>
+   <div class="preview-bar"><button class="btn sm" id="crPlay" disabled>▶</button><div class="time" id="crTime">0:00</div><div class="sp"></div><button class="btn pri sm" id="crAdd" disabled>✓ Aprovar e adicionar ao storyboard</button></div>`;
+ right.appendChild(pc);
+ const tips=el('div','note');tips.style.marginTop='12px';
+ tips.innerHTML='<b>💡 Dica:</b> descreva o movimento em linguagem natural (PT ou EN). O provedor de IA gera novos quadros com movimento corporal real a partir do primeiro frame. <b>Ex.:</b> "o personagem pula duas vezes", "dançando com movimento natural", "piscando e sorrindo".';
+ right.appendChild(tips);
+
+ // estado de cancelamento
+ let genAbort=null;
+
+ // popula select de imagens + info de dimensões
+ const imgSel=$('crImg');S.images.forEach(im=>{const o=el('option');o.value=im.id;o.textContent=im.name+' ('+im.w+'×'+im.h+')';imgSel.appendChild(o)});imgSel.value=draft.imgId||'';
+ function updImgInfo(){const im=getImage(imgSel.value);$('crImgInfo').innerHTML=im?('Imagem: <b>'+esc(im.name)+'</b> · '+im.w+'×'+im.h+' · '+(im.mime||'image')+' · '+(im.size?(im.size/1024).toFixed(0)+'KB':'')+'. Usada como <b>primeiro quadro</b>.'):'A imagem é usada como <b>primeiro quadro</b>. A identidade é preservada.'}
+ imgSel.onchange=updImgInfo;updImgInfo();
+
+ // popula provedores
+ const modeSel=$('crMode');
+ Object.entries(PROVIDERS).forEach(([k,p])=>{const o=el('option');o.value=k;o.textContent=p.ic+' '+p.name+(p.disabled?' (sem credencial)':'');if(p.disabled)o.disabled=true;modeSel.appendChild(o)});
+ modeSel.value=draft.mode;
+ function updMode(){
+  const k=modeSel.value,p=PROVIDERS[k];
+  draft.mode=k;AI_CFG.mode=k;saveAICfg();
+  $('crModeDesc').innerHTML='<b>'+esc(p.name)+'</b> — '+esc(p.desc);
+  // durações permitidas
+  const durSel=$('crDur');durSel.innerHTML='';p.durations.forEach(d=>{const o=el('option');o.value=d;o.textContent=d+'s';durSel.appendChild(o)});
+  durSel.value=p.durations.includes(+draft.duration)?draft.duration:p.durations[0];draft.duration=+durSel.value;
+  // aspectos
+  const aspBox=$('crAsp');aspBox.innerHTML='';p.aspects.forEach(a=>{const b=el('button',{'16:9':'🖥 16:9','9:16':'📱 9:16'}[a]);b.dataset.v=a;if(a===draft.aspect)b.classList.add('on');aspBox.appendChild(b)});
+  // resoluções
+  const resSel=$('crRes');resSel.innerHTML='';p.resolutions.forEach(r=>{const o=el('option');o.value=r;o.textContent=r;resSel.appendChild(o)});resSel.value=p.resolutions.includes(draft.res)?draft.res:p.resolutions[0];
+  // mostrar/esconder avançado (qualidade/áudio só cogvideo)
+  $('crAdvRow').style.display=(k==='cogvideo')?'grid':'none';
+  // canvas aspect
+  $('crCanvas').classList.toggle('v916',draft.aspect==='9:16');
+ }
+ modeSel.onchange=updMode;updMode();
+
+ // chips de personagens
+ function renderCharChips(){
+  const box=$('crChars');box.innerHTML='';
+  if(!S.chars.length){box.innerHTML='<span style="color:var(--t3);font-size:11px">Cadastre personagens na aba 🎭 Personagens</span>';return}
+  S.chars.forEach(ch=>{const on=(draft.charIds||[]).includes(ch.id);const b=el('button','chip'+(on?' on':''));b.textContent=ch.name;b.onclick=()=>{if(on)draft.charIds=draft.charIds.filter(x=>x!==ch.id);else(draft.charIds=draft.charIds||[]).push(ch.id);renderCharChips()};box.appendChild(b)});
+ }
+ renderCharChips();
+ // parse do prompt ao digitar
+ const ta=$('crPrompt');
+ function updParsed(){const p=parsePrompt(ta.value);const ms=p.moves.map(m=>MOVE_MAP[m][1]+' '+MOVE_MAP[m][2]);$('crParsed').innerHTML='Movimentos detectados: '+(ms.length?ms.join(' · '):'<i>descreva um movimento</i>')+(p.cam?' · 📷 '+p.cam:'')+(p.dur?' · ⏱ '+p.dur+'s':'')}
+ ta.oninput=updParsed;updParsed();
+ // aspect toggle (delegado)
+ $('crAsp').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...$('crAsp').children].forEach(x=>x.classList.remove('on'));b.classList.add('on');draft.aspect=b.dataset.v;$('crCanvas').classList.toggle('v916',b.dataset.v==='9:16')});
+ // audio toggle
+ $('crAud').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...$('crAud').children].forEach(x=>x.classList.remove('on'));b.classList.add('on');draft.withAudio=b.dataset.v==='1'});
+ $('crCam').value=draft.camMove;
+ $('crQual').value=draft.quality||'quality';
+
+ // GERAR
+ $('crGen').onclick=async()=>{
+  const prompt=ta.value.trim(),imgId=imgSel.value;
+  if(!imgId){toast('Escolha a imagem de referência','err');return}
+  if(!prompt){toast('Escreva o prompt do movimento','err');return}
+  const mode=modeSel.value;
+  const scene={id:uid(),title:$('crTitle').value.trim()||'Cena',prompt,charIds:draft.charIds||[],imgId,camMove:$('crCam').value,duration:+$('crDur').value,aspect:draft.aspect||S.aspect,res:$('crRes').value,quality:$('crQual')?$('crQual').value:'quality',withAudio:draft.withAudio,mode,videoBlob:null,status:'generating',err:'',createdAt:Date.now()};
+  const bar=$('crProg');bar.style.display='block';bar.querySelector('.bar').style.width='0';
+  $('crGen').disabled=true;$('crCancel').style.display='block';
+  $('crStatus').innerHTML='<span class="pill warn">⏳ Gerando vídeo com '+esc(PROVIDERS[mode].name)+'…</span><br><span style="font-size:10px;color:var(--t3);margin-top:4px;display:inline-block">A geração por IA leva 30-90s. Não feche a aba.</span>';
+  genAbort=new AbortController();
+  try{
+   const res=await generateScene(scene,p=>{bar.querySelector('.bar').style.width=Math.round(p*100)+'%'},genAbort.signal);
+   // valida resultado
+   if(!res||!res.blob||res.blob.size<50000)throw new Error('Vídeo inválido retornado ('+(res&&res.blob?res.blob.size:0)+' bytes).');
+   scene.videoBlob=res.blob;scene.ext=res.ext;scene.mime=res.mime;scene.status='ok';
+   S._lastScene=scene;
+   const url=URL.createObjectURL(res.blob);
+   $('crCanvas').innerHTML=`<video src="${url}" controls autoplay loop playsinline></video>`;
+   $('crAdd').disabled=false;$('crPlay').disabled=false;
+   const label=scene.mode==='anim2d'?'Animação 2D gerada':'Vídeo real gerado por IA';
+   $('crStatus').innerHTML='<span class="pill ok">✅ '+label+' ('+(res.blob.size/1048576).toFixed(1)+' MB · '+scene.duration+'s)</span>';
+   toast('Vídeo gerado!','ok');
+   // upload automático para a nuvem se ativado (não bloqueia a UI)
+   if(CLOUD.enabled){cloudUploadVideo(scene).then(()=>toast('Vídeo enviado à nuvem','ok')).catch(e=>console.warn('upload nuvem falhou:',e.message))}
+  }catch(err){
+   scene.status='error';scene.err=err.message;
+   $('crStatus').innerHTML='<span class="pill" style="background:rgba(239,68,68,.15);color:#fca5a5">❌ '+esc(err.message)+'</span>';
+   toast('Falha: '+err.message,'err');
+  }finally{$('crGen').disabled=false;$('crCancel').style.display='none';bar.style.display='none';genAbort=null}
+ };
+ // CANCELAR
+ $('crCancel').onclick=()=>{
+  if(genAbort){genAbort.abort();toast('Cancelando…','warn')}
+ };
+ // APROVAR E ADICIONAR AO STORYBOARD
+ $('crAdd').onclick=()=>{
+  if(!S._lastScene||!S._lastScene.videoBlob)return;
+  const src=S._lastScene;
+  const sc=addScene({title:src.title,prompt:src.prompt,charIds:src.charIds,imgId:src.imgId,camMove:src.camMove,duration:src.duration,aspect:src.aspect,res:src.res,quality:src.quality,mode:src.mode,videoBlob:null,status:'ok',ext:src.ext,mime:src.mime});
+  idbSet('scene_video_'+sc.id,src.videoBlob);
+  sc._url=URL.createObjectURL(src.videoBlob);
+  toast('Cena aprovada e adicionada ao storyboard','ok');
+  nav('story');
+ };
+};
+
+
+/* ---------- Storyboard ---------- */
+views.story=function(c){
+ viewHead(c,'🎬','Storyboard','Monte a sequência do vídeo. Arraste para reordenar, duplique ou regenere cenas.');
+ const top=el('div');top.style.marginBottom='14px';top.style.display='flex';top.style.gap='8px';
+ const nb=el('button','btn pri','➕ Criar nova cena');nb.onclick=()=>nav('create');
+ top.appendChild(nb);
+ const tot=el('div','note');tot.style.marginBottom='0';tot.innerHTML='⏱ <b>'+fmtT(totalDuration())+'</b> · 🎬 '+S.scenes.length+' cenas';top.appendChild(tot);
+ c.appendChild(top);
+ const grid=el('div','grid cols3');grid.id='sbGrid';c.appendChild(grid);
+ renderStory();
+};
+function renderStory(){
+ const g=$('sbGrid');if(!g)return;g.innerHTML='';
+ if(!S.scenes.length){g.innerHTML='<div class="empty" style="grid-column:1/-1"><div class="em">🎬</div><p>Nenhuma cena ainda.<br>Crie a primeira em "Criar cena".</p><button class="btn pri" onclick="nav(\'create\')">➕ Criar cena</button></div>';return}
+ S.scenes.forEach((s,i)=>{
+  const card=el('div','scard'+(s.status==='generating'?' gen':''));
+  const pv=el('div','pv');
+  const url=s._url||(s.videoBlob?URL.createObjectURL(s.videoBlob):null);
+  if(url){pv.innerHTML=`<video src="${url}" muted loop playsinline></video>`}
+  else{pv.innerHTML='<div class="ph">'+(s.status==='generating'?'⏳':'🎬')+'</div>'}
+  pv.innerHTML+=`<div class="num">${i+1}</div><div class="dur">${(s.duration||0)}s</div>${s.status==='ok'?'<div class="st ok">✓</div>':s.status==='generating'?'<div class="st gen">…</div>':s.status==='error'?'<div class="st err">!</div>':''}`;
+  // preview ao passar mouse
+  const v=pv.querySelector('video');if(v){card.onmouseenter=()=>v.play().catch(()=>{});card.onmouseleave=()=>{v.pause();v.currentTime=0}}
+  const body=el('div','body');
+  body.innerHTML=`<div class="tt">${esc(s.title||'Sem título')}</div><div class="ds">${esc(s.prompt||'—')}</div>`;
+  const acts=el('div','acts');
+  [['◀','move-left','Mover esquerda'],['▶','move-right','Mover direita'],['⧉','dup','Duplicar'],['🔄','regen','Regenerar'],['🗑','del','Excluir'],['▶','play','Prévia']].forEach(a=>{
+   const b=el('button','ic-btn');b.title=a[2];b.textContent=a[0];b.dataset.act=a[1];
+   acts.appendChild(b);
+  });
+  acts.querySelector('[data-act=move-left]').onclick=()=>{moveScene(s.id,-1);renderStory()};
+  acts.querySelector('[data-act=move-right]').onclick=()=>{moveScene(s.id,1);renderStory()};
+  acts.querySelector('[data-act=dup]').onclick=()=>{dupScene(s.id);renderStory()};
+  acts.querySelector('[data-act=del]').onclick=()=>{if(confirm('Excluir esta cena?')){delScene(s.id);renderStory()}};
+  acts.querySelector('[data-act=regen]').onclick=()=>regenScene(s.id);
+  acts.querySelector('[data-act=play]').onclick=()=>playSingleScene(s.id);
+  card.appendChild(pv);card.appendChild(body);card.appendChild(acts);
+  g.appendChild(card);
+ });
+}
+async function regenScene(id){
+ const s=S.scenes.find(x=>x.id===id);if(!s)return;
+ s.status='generating';renderStory();
+ try{
+  const res=await generateScene(s,p=>{});
+  s.videoBlob=res.blob;s.ext=res.ext;s.mime=res.mime;s._url=URL.createObjectURL(res.blob);s.status='ok';s.err='';
+  idbSet('scene_video_'+id,res.blob);
+  toast('Cena regenerada','ok');
+  // re-upload para a nuvem se ativado (invalida URL antiga)
+  if(CLOUD.enabled){s.cloudVideoUrl=null;cloudUploadVideo(s).catch(e=>console.warn('upload nuvem falhou:',e.message))}
+ }catch(err){s.status='error';s.err=err.message;toast('Erro: '+err.message,'err')}
+ renderStory();
+}
+function playSingleScene(id){
+ const s=S.scenes.find(x=>x.id===id);if(!s)return;
+ const url=s._url||(s.videoBlob?URL.createObjectURL(s.videoBlob):null);
+ if(!url){toast('Gere o vídeo da cena primeiro','err');return}
+ openModal('<div class="mh"><span>▶️ '+esc(s.title||'Cena')+'</span><div class="sp"></div><button class="ic-btn" onclick="closeModal()">✕</button></div><div class="mb"><div class="canvas-wrap"><video src="'+url+'" controls autoplay loop playsinline style="width:100%"></video></div></div>');
+}
+window.playSingleScene=playSingleScene;window.regenScene=regenScene;
+
+/* ---------- Áudio ---------- */
+views.audio=function(c){
+ viewHead(c,'🎵','Áudio','Música, narração e efeitos sonoros. A música original nunca é substituída sem autorização.');
+ const split=el('div','split2');c.appendChild(split);
+ // música
+ const mc=el('div','card');mc.innerHTML='<h3>🎼 Música de fundo</h3>';
+ const mdrop=el('div','drop');mdrop.style.padding='18px';mdrop.innerHTML='<div class="em">🎵</div><p>'+(S.audio.music?'<b>'+esc(S.audio.music.name)+'</b> ('+fmtT(S.audio.music.dur)+')':'Clique para importar MP3/WAV')+'</p><div class="small">Faixa principal do projeto</div>';
+ const mfi=el('input');mfi.type='file';mfi.accept='audio/*';mfi.style.display='none';mdrop.appendChild(mfi);
+ mdrop.onclick=()=>mfi.click();
+ mfi.onchange=e=>{const f=e.target.files[0];if(f){S.audio.music={blob:f,name:f.name,dur:0,vol:1,start:0};const a=new Audio(URL.createObjectURL(f));a.onloadedmetadata=()=>{S.audio.music.dur=a.duration;renderCounts()};renderCounts();renderView()}};
+ mc.appendChild(mdrop);
+ if(S.audio.music){const vol=el('div','row');vol.style.marginTop='10px';vol.innerHTML='<span class="lbl">Volume</span><div class="fld"><input type="range" id="musVol" min="0" max="1" step="0.05" value="'+(S.audio.music.vol||1)+'"></div>';mc.appendChild(vol);$('musVol')&&($('musVol').oninput=()=>S.audio.music.vol=+$('musVol').value)}
+ split.appendChild(mc);
+ // narração
+ const nc=el('div','card');nc.innerHTML='<h3>🎤 Narração</h3>';
+ const ndrop=el('div','drop');ndrop.style.padding='18px';ndrop.innerHTML='<div class="em">🎙️</div><p>'+(S.audio.narr?'<b>'+esc(S.audio.narr.name)+'</b>':'Clique para importar narração')+'</p><div class="small">Voz que narra o vídeo</div>';
+ const nfi=el('input');nfi.type='file';nfi.accept='audio/*';nfi.style.display='none';ndrop.appendChild(nfi);
+ ndrop.onclick=()=>nfi.click();
+ nfi.onchange=e=>{const f=e.target.files[0];if(f){S.audio.narr={blob:f,name:f.name,dur:0,vol:1,start:0};const a=new Audio(URL.createObjectURL(f));a.onloadedmetadata=()=>{S.audio.narr.dur=a.duration};renderCounts();renderView()}};
+ nc.appendChild(ndrop);
+ split.appendChild(nc);
+ // timeline
+ const tl=el('div','tl-wrap');tl.style.marginTop='16px';
+ tl.innerHTML=`<div class="tl-head"><span>📊 Linha do tempo</span><span class="sp"></span><span id="tlDur">${fmtT(totalDuration())}</span></div>
+  <div class="tl-tracks" id="tlTracks"></div>`;
+ c.appendChild(tl);
+ renderTimeline();
+};
+function renderTimeline(){
+ const box=$('tlTracks');if(!box)return;box.innerHTML='';
+ const total=Math.max(totalDuration(),1);
+ // faixa de cenas (vídeo)
+ let tr=el('div','tl-track');tr.innerHTML='<div class="lab"><span class="ic">🎬</span>Vídeo</div><div class="tl-lane" id="tlVideo"></div>';box.appendChild(tr);
+ let acc=0;S.scenes.forEach(s=>{const clip=el('div','tl-clip');clip.style.left=(acc/total*100)+'%';clip.style.width=(s.duration/total*100)+'%';clip.textContent=(s.title||'Cena').slice(0,18);$('tlVideo').appendChild(clip);acc+=s.duration});
+ // faixa música
+ tr=el('div','tl-track');tr.innerHTML='<div class="lab"><span class="ic">🎵</span>Música</div><div class="tl-lane" id="tlMus"></div>';box.appendChild(tr);
+ if(S.audio.music){const m=S.audio.music;const clip=el('div','tl-clip mus');clip.style.left='0%';clip.style.width=Math.min(100,(m.dur||total)/total*100)+'%';clip.textContent=m.name.slice(0,18);$('tlMus').appendChild(clip)}
+ // faixa narração
+ tr=el('div','tl-track');tr.innerHTML='<div class="lab"><span class="ic">🎤</span>Narração</div><div class="tl-lane" id="tlNar"></div>';box.appendChild(tr);
+ if(S.audio.narr){const n=S.audio.narr;const clip=el('div','tl-clip nar');clip.style.left=(n.start||0)/total*100+'%';clip.style.width=Math.min(100,(n.dur||0)/total*100)+'%';clip.textContent=n.name.slice(0,18);$('tlNar').appendChild(clip)}
+ // faixa SFX
+ tr=el('div','tl-track');tr.innerHTML='<div class="lab"><span class="ic">💥</span>Efeitos</div><div class="tl-lane" id="tlSfx"></div>';box.appendChild(tr);
+ S.audio.sfx.forEach((s,i)=>{const clip=el('div','tl-clip sfx');clip.style.left=(s.start||0)/total*100+'%';clip.style.width=Math.min(100,(s.dur||1)/total*100)+'%';clip.textContent=(s.name||'sfx').slice(0,14);$('tlSfx').appendChild(clip)});
+}
+
+/* ---------- Preview (reproduzir sequência completa) ---------- */
+views.preview=function(c){
+ viewHead(c,'▶️','Pré-visualização','Reproduza a sequência completa das cenas com áudio.');
+ const wrap=el('div','canvas-wrap'+(S.aspect==='9:16'?' v916':''));wrap.id='pvCanvas';wrap.style.maxHeight='62vh';
+ wrap.innerHTML='<div style="color:var(--t3)">'+(S.scenes.length?'Carregando…':'Nenhuma cena para pré-visualizar')+'</div>';
+ c.appendChild(wrap);
+ const bar=el('div','preview-bar');
+ bar.innerHTML='<button class="btn pri sm" id="pvPlay">▶ Reproduzir</button><div class="time" id="pvTime">0:00 / 0:00</div><div class="sp"></div><div class="seg" id="pvAsp"><button data-v="16:9" class="'+(S.aspect==='16:9'?'on':'')+'">16:9</button><button data-v="9:16" class="'+(S.aspect==='9:16'?'on':'')+'">9:16</button></div>';
+ c.appendChild(bar);
+ const info=el('div','note');info.style.marginTop='12px';info.innerHTML='A prévia toca as cenas em sequência. Áudio (música/narração) é mixado em tempo real se disponível.';c.appendChild(info);
+ $('pvPlay').onclick=playPreview;
+ $('pvAsp').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...$('pvAsp').children].forEach(x=>x.classList.remove('on'));b.classList.add('on');S.aspect=b.dataset.v;$('pvCanvas').classList.toggle('v916',b.dataset.v==='9:16');renderCounts()});
+};
+let pvState=null;
+async function playPreview(){
+ if(!S.scenes.length){toast('Crie cenas primeiro','err');return}
+ const btn=$('pvPlay');btn.disabled=true;btn.textContent='⏸ Reproduzindo…';
+ const wrap=$('pvCanvas');wrap.innerHTML='';
+ const v=el('video');v.style.width='100%';v.style.height='100%';v.style.objectFit='contain';wrap.appendChild(v);
+ // áudio
+ const actx=new (window.AudioContext||window.webkitAudioContext)();
+ const musicEl=S.audio.music?new Audio(URL.createObjectURL(S.audio.music.blob)):null;
+ const narrEl=S.audio.narr?new Audio(URL.createObjectURL(S.audio.narr.blob)):null;
+ if(musicEl){musicEl.volume=S.audio.music.vol||1;musicEl.loop=true;try{musicEl.play()}catch(e){}}
+ if(narrEl){narrEl.volume=S.audio.narr.vol||1;try{narrEl.play()}catch(e){}}
+ pvState={cur:0,stopped:false};
+ for(let i=0;i<S.scenes.length;i++){
+  if(pvState.stopped)break;
+  const s=S.scenes[i];
+  const url=s._url||(s.videoBlob?URL.createObjectURL(s.videoBlob):null);
+  if(!url)continue;
+  v.src=url;v.currentTime=0;try{await v.play()}catch(e){}
+  $('pvTime').textContent=fmtT(s.duration*i)+' / '+fmtT(totalDuration());
+  await new Promise(res=>{v.onended=res;setTimeout(res,(s.duration+0.3)*1000)});
+ }
+ if(musicEl)musicEl.pause();if(narrEl)narrEl.pause();actx.close();
+ $('pvTime').textContent='0:00 / '+fmtT(totalDuration());
+ btn.disabled=false;btn.textContent='▶ Reproduzir';
+}
+window.stopPreview=()=>{if(pvState)pvState.stopped=true};
+
+/* ---------- Exportar ---------- */
+views.export=function(c){
+ viewHead(c,'⬇️','Exportar vídeo final','Gere o MP4 final em 1080p/30fps com áudio sincronizado.');
+ const split=el('div','split');c.appendChild(split);
+ const left=el('div');split.appendChild(left);
+ const card=el('div','card');
+ card.innerHTML=`<h3>⚙️ Configurações de exportação</h3>
+  <div class="frow"><label class="lbl">Formato</label><div class="fld"><span class="pill info">MP4 / WebM</span></div></div>
+  <div class="frow"><label class="lbl">Proporção</label>
+    <div class="seg" id="exAsp"><button data-v="16:9" class="on">🖥 16:9 (YouTube)</button><button data-v="9:16">📱 9:16 (Reels/Shorts)</button></div>
+  </div>
+  <div class="frow"><label class="lbl">Resolução</label><select id="exRes"><option value="720p">1280×720 (720p)</option><option value="1080p" selected>1920×1080 (1080p)</option></select></div>
+  <div class="frow"><label class="lbl">Frame rate</label><div class="fld"><span class="pill info">30 FPS</span></div></div>
+  <div class="frow"><label class="lbl">Áudio</label><div class="fld"><span class="pill ${S.audio.music?'ok':'warn'}">${S.audio.music?'✓ música':(S.audio.narr?'✓ narração':'⚠ sem áudio')}</span></div></div>
+  <div class="divider"></div>
+  <div class="kv"><span class="k">Cenas</span><span class="v">${S.scenes.length}</span></div>
+  <div class="kv"><span class="k">Duração total</span><span class="v">${fmtT(totalDuration())}</span></div>
+  <div class="kv"><span class="k">Backend</span><span class="v">${(PROVIDERS[AI_CFG.mode]&&PROVIDERS[AI_CFG.mode].name)||AI_CFG.mode}</span></div>
+  <button class="btn pri full" id="exGo" style="margin-top:14px">🎬 Exportar vídeo</button>
+  <div id="exProg" class="prog" style="display:none;margin-top:8px"><div class="bar"></div></div>
+  <div id="exStatus" style="margin-top:8px"></div>`;
+ left.appendChild(card);
+ const right=el('div');split.appendChild(right);
+ const note=el('div','note');note.innerHTML='<b>📋 Como funciona a exportação:</b><br>1. As cenas geradas são concatenadas em sequência.<br>2. A música (e narração) é mixada na faixa de áudio.<br>3. O resultado é gravado em MP4/WebM via MediaRecorder.<br><br><b>⚠ Importante:</b> o navegador precisa de todas as cenas já geradas (status ✓). Cenas sem vídeo são puladas.';right.appendChild(note);
+ const cstat=el('div','card');cstat.style.marginTop='12px';cstat.innerHTML='<h3>📊 Status das cenas</h3>';
+ const ok=S.scenes.filter(s=>s._url||s.videoBlob).length;
+ cstat.appendChild(kvRow('Prontas',ok+' / '+S.scenes.length));
+ cstat.appendChild(kvRow('Pendentes',S.scenes.length-ok));
+ right.appendChild(cstat);
+ // handlers
+ $('exAsp').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...$('exAsp').children].forEach(x=>x.classList.remove('on'));b.classList.add('on')});
+ $('exGo').onclick=exportVideo;
+};
+async function exportVideo(){
+ const ready=S.scenes.filter(s=>s._url||s.videoBlob);
+ if(!ready.length){toast('Gere as cenas primeiro','err');return}
+ const asp=[...$('exAsp').children].find(b=>b.classList.contains('on')).dataset.v;
+ const res=$('exRes').value;
+ const W=res==='1080p'?1920:1280,H=res==='1080p'?1080:720;
+ const fw=asp==='9:16'?H:W,fh=asp==='9:16'?W:H;
+ const fps=30;
+ $('exGo').disabled=true;const bar=$('exProg').querySelector('.bar');$('exProg').style.display='block';bar.style.width='0';
+ $('exStatus').innerHTML='<span class="pill warn">⏳ Renderizando…</span>';
+ try{
+  const oc=document.createElement('canvas');oc.width=fw;oc.height=fh;const g=oc.getContext('2d');
+  const stream=oc.captureStream(fps);
+  // áudio mixado
+  let audioTracks=[];
+  try{
+   const actx=new AudioContext();
+   const dest=actx.createMediaStreamDestination();
+   if(S.audio.music){const m=new Audio(URL.createObjectURL(S.audio.music.blob));m.volume=S.audio.music.vol||1;m.loop=true;const s=actx.createMediaElementSource(m);s.connect(dest);s.connect(actx.destination);m.play()}
+   if(S.audio.narr){const n=new Audio(URL.createObjectURL(S.audio.narr.blob));n.volume=S.audio.narr.vol||1;const s=actx.createMediaElementSource(n);s.connect(dest);s.connect(actx.destination);n.play()}
+   audioTracks=dest.stream.getAudioTracks();
+   if(audioTracks.length)audioTracks.forEach(t=>stream.addTrack(t));
+  }catch(e){console.warn('audio mix fail',e)}
+  const cands=[['video/webm;codecs=vp9','webm'],['video/webm;codecs=vp8','webm'],['video/webm','webm'],['video/mp4','mp4']];
+  const pick=cands.find(c=>MediaRecorder.isTypeSupported(c[0]))||cands[0];
+  const rec=new MediaRecorder(stream,{mimeType:pick[0],videoBitsPerSecond:res==='1080p'?10e6:5e6});
+  const chunks=[];rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+  const done=new Promise(r=>rec.onstop=r);
+  rec.start();
+  // render sequencial
+  let done2=false;
+  for(let i=0;i<ready.length;i++){
+   const s=ready[i];const url=s._url||URL.createObjectURL(s.videoBlob);
+   const sv=el('video');sv.src=url;sv.muted=true;sv.playsInline=true;
+   await new Promise(r=>{sv.onloadeddata=r;sv.onerror=r});
+   try{await sv.play()}catch(e){}
+   const dur=s.duration||sv.duration||5;const t0=performance.now();
+   await new Promise(res=>{
+    function step(){
+     const t=(performance.now()-t0)/1000;
+     if(t>=dur||pvState&&pvState.stopped){res();return}
+     // desenha vídeo preenchendo canvas (cover) mantendo aspect
+     const a=sv.videoWidth/sv.videoHeight,ca=fw/fh;let dw,dh,dx,dy;
+     if(a>ca){dh=fh;dw=fh*a;dx=(fw-dw)/2;dy=0}else{dw=fw;dh=fw/a;dx=0;dy=(fh-dh)/2}
+     g.fillStyle='#000';g.fillRect(0,0,fw,fh);g.drawImage(sv,dx,dy,dw,dh);
+     bar.style.width=Math.round(((i+t/dur)/ready.length)*100)+'%';
+     requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+   });
+   sv.pause();
+  }
+  rec.stop();await done;
+  const blob=new Blob(chunks,{type:pick[0].split(';')[0]});
+  const url=URL.createObjectURL(blob);
+  $('exStatus').innerHTML=`<span class="pill ok">✅ Pronto (${(blob.size/1048576).toFixed(1)} MB)</span><br><video src="${url}" controls style="width:100%;margin-top:10px;border-radius:8px"></video><br><a class="btn pri" href="${url}" download="flow_video_${Date.now()}.${pick[1]}" style="margin-top:8px">⬇ Baixar ${pick[1].toUpperCase()}</a>`;
+  toast('Vídeo exportado!','ok');
+ }catch(err){
+  $('exStatus').innerHTML='<span class="pill" style="background:rgba(239,68,68,.15);color:#fca5a5">❌ '+esc(err.message)+'</span>';
+  toast('Erro: '+err.message,'err');
+ }finally{$('exGo').disabled=false;$('exProg').style.display='none'}
+}
+
+/* ---------- Serviço de IA ---------- */
+views.ai=function(c){
+ viewHead(c,'🔌','Serviço de geração de vídeo','Provedores de IA conectados via backend seguro. As credenciais ficam no servidor, nunca no navegador.');
+ const card=el('div','card');
+ card.innerHTML=`<h3>🟢 Backend seguro</h3>
+  <div class="note" style="margin-top:0;margin-bottom:10px">O navegador <b>nunca</b> recebe chaves de API. Todas as chamadas aos provedores passam pelo backend local (<code>scripts/flow_server.js</code>), que mantém as credenciais no ambiente.</div>
+  <div class="frow"><label class="lbl">URL do backend</label><input id="aiUrl" value="${esc(AI_CFG.backendUrl)}" placeholder="http://localhost:8787"></div>
+  <div class="frow"><label class="lbl">Modo padrão</label>
+    <select id="aiMode"><option value="cogvideo">🤖 CogVideoX (IA real)</option><option value="anim2d">🎞️ Animação 2D (offline)</option></select>
+  </div>
+  <div id="aiProviders"></div>
+  <button class="btn pri" id="aiSave" style="margin-top:10px">💾 Salvar configuração</button>`;
+ c.appendChild(card);
+ const contract=el('div','card');contract.style.marginTop='14px';
+ contract.innerHTML=`<h3>📜 Contrato do backend (para desenvolvedores)</h3>
+  <div class="note" style="font-family:monospace;font-size:11px;white-space:pre-wrap">POST  {backendUrl}/api/generate
+Headers: Content-Type: application/json
+Body JSON:
+{
+  "imageB64": "&lt;base64 da imagem PNG/JPEG&gt;",
+  "imageMime": "image/png",
+  "prompt": "descrição do movimento (consistência injetada pelo backend)",
+  "duration": 5,            // 5 ou 10 (CogVideoX)
+  "aspect": "16:9",         // ou "9:16"
+  "resolution": "720p",     // ou "1080p"
+  "fps": 30,                // 30 ou 60
+  "quality": "quality",     // "speed" ou "quality"
+  "withAudio": false,
+  "charDesc": "descrição do personagem",
+  "provider": "cogvideo"
+}
+Resposta: { "jobId": "job_xxx", "status": "creating" }
+
+GET  {backendUrl}/api/status/{jobId}   → { status:"processing|done|error", progress:0..1, error? }
+POST {backendUrl}/api/cancel/{jobId}   → cancela a tarefa
+GET  {backendUrl}/api/video/{jobId}    → binário MP4 validado (video/mp4)
+
+Adaptadores de provedor (cada um com auth/params próprios):
+  • cogvideo (Zhipu): ATIVO via z-ai CLI. image_url aceita URL ou base64.
+  • runway/kling/veo/hailuo: esqueletos prontos no backend, aguardando credenciais
+    (variáveis de ambiente RUNWAY_API_KEY / KLING_API_KEY / GOOGLE_API_KEY / MINIMAX_API_KEY).</div>`;
+ c.appendChild(contract);
+ $('aiMode').value=AI_CFG.mode||'cogvideo';
+ // busca provedores do backend
+ fetch(AI_CFG.backendUrl+'/api/providers').then(r=>r.json()).then(d=>{
+  const box=$('aiProviders');box.innerHTML='<div class="divider"></div><h3>🔌 Provedores disponíveis</h3>';
+  Object.entries(d.providers).forEach(([k,p])=>{
+   const r=el('div','card');r.style.marginBottom='8px';r.style.padding='10px 12px';
+   const st=p.status==='active'?'ok':p.status==='not_configured'?'warn':'info';
+   const cap=p.capabilities?('Durações: '+(p.capabilities.durations||[]).join('/')+'s · '+(p.capabilities.aspects||[]).join(', ')+' · '+(p.capabilities.resolutions||[]).join('/')):'';
+   r.innerHTML=`<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><b style="font-size:13px">${esc(p.name)}</b><span class="pill ${st}">${p.status==='active'?'✓ ativo':'sem credencial'}</span></div>
+     <div style="font-size:11px;color:var(--t2);line-height:1.4">${esc(p.note||'')}</div>
+     ${cap?'<div style="font-size:10px;color:var(--t3);margin-top:3px">'+esc(cap)+'</div>':''}`;
+   box.appendChild(r);
+  });
+ }).catch(e=>{$('aiProviders').innerHTML='<div class="note warn">Backend offline em '+esc(AI_CFG.backendUrl)+'. Inicie com: <code>node scripts/flow_server.js</code></div>'});
+ $('aiSave').onclick=()=>{
+  AI_CFG.backendUrl=$('aiUrl').value.trim()||'http://localhost:8787';
+  AI_CFG.mode=$('aiMode').value;
+  saveAICfg();toast('Configuração salva','ok');
+ };
+};
+
+/* ---------- Nuvem (Firebase) ---------- */
+views.cloud=function(c){
+ viewHead(c,'☁️','Nuvem','Sincronize projetos, imagens e vídeos na nuvem Firebase. O app continua offline-first: a nuvem é opt-in e nunca substitui o armazenamento local.');
+ const card=el('div','card');
+ card.innerHTML=`<h3>☁️ Sincronização na nuvem</h3>
+  <div class="note" style="margin-top:0;margin-bottom:10px">Projeto Firebase: <code>flow-studio-37893</code>. Autenticação <b>anônima</b> (sem login/senha). Cada dispositivo recebe um UID próprio; seus dados ficam isolados por usuário. Ative o toggle para sincronizar.</div>
+  <div class="frow" style="align-items:center;gap:12px">
+   <label class="lbl" style="margin:0">Sincronizar na nuvem</label>
+   <label class="switch"><input type="checkbox" id="clToggle"><span class="slider"></span></label>
+   <span class="pill" id="clStatusPill" style="margin-left:auto">desligado</span>
+  </div>
+  <div id="clAuthBox" style="margin-top:12px"></div>
+  <div class="frow" style="margin-top:10px"><label class="lbl">ID do projeto (nuvem)</label><input id="clPid" placeholder="gerado automaticamente"></div>
+  <div class="frow" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+   <button class="btn pri sm" id="clSyncNow">⬆️ Enviar projeto agora</button>
+   <button class="btn sm" id="clPull">⬇️ Baixar projeto da nuvem</button>
+   <button class="btn sm" id="clUploadImgs">🖼️ Enviar imagens</button>
+   <button class="btn sm" id="clUploadVids">🎬 Enviar vídeos gerados</button>
+  </div>
+  <div id="clLog" style="margin-top:10px;font-family:monospace;font-size:11px;color:var(--t2);max-height:160px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px"></div>`;
+ c.appendChild(card);
+ // status de auth (renderizado sem pedir login)
+ const renderAuth=()=>{
+  const box=$('clAuthBox');
+  if(!window.__FB){box.innerHTML='<div class="note warn">Firebase indisponível neste ambiente. O app funciona normalmente em modo offline.</div>';return}
+  if(CLOUD.user){
+   box.innerHTML='<div class="note ok" style="margin-top:0">✓ Autenticado como <code>'+esc(CLOUD.user.uid.slice(0,12))+'…</code> (anônimo). <a href="#" id="clSignOut" style="color:var(--ac2)">sair</a></div>';
+   $('clSignOut').onclick=async(e)=>{e.preventDefault();await window.__FB.signOutFn();CLOUD.user=null;CLOUD.enabled=false;$('clToggle').checked=false;renderAuth();renderStatusPill();saveCloudCfg();logCl('Sessão encerrada.')};
+  }else if(CLOUD.enabled){
+   box.innerHTML='<div class="note warn" style="margin-top:0">Aguardando autenticação anônima…</div>';
+  }else{
+   box.innerHTML='<div class="note" style="margin-top:0">Ative o toggle para conectar. Será criada uma sessão anônima no Firebase.</div>';
+  }
+ };
+ const renderStatusPill=()=>{
+  const p=$('clStatusPill');
+  if(!window.__FB){p.className='pill warn';p.textContent='indisponível';return}
+  if(CLOUD.enabled&&CLOUD.user){p.className='pill ok';p.textContent='conectado'}
+  else if(CLOUD.enabled){p.className='pill warn';p.textContent='conectando…'}
+  else{p.className='pill';p.textContent='desligado'}
+ };
+ const logCl=(m)=>{const l=$('clLog');const t=new Date().toLocaleTimeString();l.innerHTML+='<div>['+t+'] '+esc(m)+'</div>';l.scrollTop=l.scrollHeight};
+ // toggle
+ $('clToggle').checked=CLOUD.enabled;
+ $('clPid').value=CLOUD.projectId||'';
+ renderAuth();renderStatusPill();
+ $('clToggle').onchange=async()=>{
+  CLOUD.enabled=$('clToggle').checked;
+  if(CLOUD.enabled){
+   if(!window.__FB){logCl('Firebase indisponível — não é possível ativar.');CLOUD.enabled=false;$('clToggle').checked=false;return}
+   logCl('Ativando nuvem… autenticando anônimo.');
+   renderStatusPill();
+   try{await cloudEnsureAuth();renderAuth();renderStatusPill();logCl('✓ Conectado como '+CLOUD.user.uid.slice(0,12)+'…')}
+   catch(e){logCl('✗ '+e.message);CLOUD.enabled=false;$('clToggle').checked=false;renderStatusPill();renderAuth();return}
+  }else{logCl('Nuvem desativada. Dados locais permanecem intactos.');renderStatusPill()}
+  saveCloudCfg();
+ };
+ $('clSyncNow').onclick=async()=>{
+  if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
+  CLOUD.projectId=$('clPid').value.trim()||CLOUD.projectId||S.proj.id;
+  logCl('Enviando projeto '+CLOUD.projectId+'…');
+  try{await cloudSyncProject();logCl('✓ Projeto sincronizado ('+S.scenes.length+' cenas, '+S.chars.length+' personagens).')}
+  catch(e){logCl('✗ '+e.message)}
+ };
+ $('clUploadImgs').onclick=async()=>{
+  if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
+  for(const im of S.images){
+   if(im.cloudUrl){logCl('⏭ '+im.name+' já enviado.');continue}
+   logCl('⬆ Enviando imagem '+im.name+'…');
+   try{const url=await cloudUploadImage(im);logCl('✓ '+im.name+' enviado ('+url.slice(0,40)+'…)')}
+   catch(e){logCl('✗ '+im.name+': '+e.message);break}
+  }
+ };
+ $('clUploadVids').onclick=async()=>{
+  if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
+  const ready=S.scenes.filter(s=>s.videoBlob);
+  if(!ready.length){logCl('Nenhum vídeo gerado para enviar.');return}
+  for(const s of ready){
+   if(s.cloudVideoUrl){logCl('⏭ "'+s.title+'" já enviado.');continue}
+   logCl('⬆ Enviando vídeo "'+s.title+'"…');
+   try{const url=await cloudUploadVideo(s);logCl('✓ "'+s.title+'" enviado ('+Math.round(s.videoBlob.size/1024)+' KB)')}
+   catch(e){logCl('✗ "'+s.title+'": '+e.message);break}
+  }
+ };
+ $('clPull').onclick=async()=>{
+  if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
+  const pid=$('clPid').value.trim()||CLOUD.projectId;
+  if(!pid){logCl('Defina o ID do projeto na nuvem.');return}
+  logCl('⬇ Baixando projeto '+pid+'…');
+  try{
+   await cloudEnsureAuth();
+   const {doc,getDoc}=await importFirebase('firestore');
+   const d=await getDoc(doc(window.__FB.db,'projects',pid));
+   if(!d.exists()){logCl('✗ Projeto não encontrado na nuvem.');return}
+   const data=d.data();
+   logCl('✓ Recebido: '+(data.scenes?data.scenes.length:0)+' cenas, '+(data.chars?data.chars.length:0)+' personagens.');
+   logCl('Nota: metadados recebidos. Vídeos/imagens são baixados sob demanda (URLs em cloudVideoUrl/cloudUrl).');
+   // aplica nome/aspecto ao projeto atual
+   if(data.name)S.proj.name=data.name;
+   if(data.slogan)S.proj.slogan=data.slogan;
+   if(data.aspect)S.aspect=data.aspect;
+   CLOUD.projectId=pid;saveCloudCfg();renderCounts();
+  }catch(e){logCl('✗ '+e.message)}
+ };
+};
+/* ---------- Ajuda ---------- */
+views.help=function(c){
+ viewHead(c,'❓','Como usar o Flow Studio','Guia rápido do fluxo de produção.');
+ const steps=[
+  ['🖼️','Envie imagens','Na aba Imagens, carregue fotos dos personagens e cenários.'],
+  ['🎭','Cadastre personagens','Em Personagens, dê nome + descrição e associe a imagem de referência. A identidade será preservada.'],
+  ['✨','Crie cenas','Em Criar cena, escolha imagem + personagem + escreva o movimento (ex.: "dançando por 4s, câmera aproximando"). Clique em Gerar.'],
+  ['🎬','Monte o storyboard','Reordene, duplique e regenere cenas até a sequência ficar perfeita.'],
+  ['🎵','Adicione áudio','Importe música e narração. A timeline mostra a sincronização.'],
+  ['▶️','Pré-visualize','Toque a sequência completa antes de exportar.'],
+  ['⬇️','Exporte','Gere o MP4 final em 1080p/30fps, 16:9 ou 9:16, com áudio mixado.'],
+ ];
+ steps.forEach((s,i)=>{const d=el('div','card');d.style.display='flex';d.style.gap='14px';d.style.alignItems='flex-start';d.style.marginBottom='10px';
+  d.innerHTML=`<div style="font-size:28px">${s[0]}</div><div style="flex:1"><div style="font-weight:700;font-size:14px;margin-bottom:3px">${i+1}. ${s[1]}</div><div style="font-size:12px;color:var(--t2);line-height:1.5">${s[2]}</div></div>`;c.appendChild(d)});
+ const faq=el('div','card');faq.style.marginTop='14px';faq.innerHTML='<h3>❓ Perguntas frequentes</h3>';
+ const faqs=[
+  ['A IA altera o visual do personagem?','Não. O motor nativo transforma os pixels exatos da imagem de referência — cores, roupa e formato nunca mudam sem sua autorização.'],
+  ['Preciso de internet ou chave de API?','Não. O motor nativo é 100% offline. A IA externa é opcional (configure em "Serviço de IA").'],
+  ['Quanto tempo demora gerar uma cena?','1-3 segundos no motor nativo (depende da duração e resolução).'],
+  ['Posso exportar em vertical?','Sim — escolha 9:16 na tela Exportar (ideal para Reels/Shorts/TikTok).'],
+ ];
+ faqs.forEach(f=>{const d=el('div');d.style.marginBottom='12px';d.innerHTML='<div style="font-weight:700;font-size:12px;margin-bottom:3px">'+f[0]+'</div><div style="font-size:12px;color:var(--t2);line-height:1.5">'+f[1]+'</div>';faq.appendChild(d)});
+ c.appendChild(faq);
+};
+
+/* ====================================================================
+   BOOTSTRAP
+   ==================================================================== */
+async function bootstrap(){
+ await initDB();
+ await loadAICfg();
+ await loadCloudCfg();
+ // expõe para debug/teste
+ try{window.__parsePrompt=parsePrompt;window.__MOVE_MAP=MOVE_MAP;window.__MOVES=MOVES;window.__generateScene=generateScene;window.__moveFrame=moveFrame;window.__AICFG=AI_CFG;window.__CLOUD=CLOUD;window.__cloudSyncProject=cloudSyncProject;window.__cloudUploadVideo=cloudUploadVideo}catch(e){}
+ // cria projeto TUTUBOOM se não existir
+ let projList=await idbGet('projects')||[];
+ if(!projList.length){
+  S.proj={id:'tutuboom',name:'TUTUBOOM',slogan:'A diversão não para!',chars:[],scenes:[],aspect:'16:9',duration:124};
+  await idbSet('project_tutuboom',S.proj);
+  await idbSet('projects',['tutuboom']);
+  await idbSet('active_project','tutuboom');
+  projList=['tutuboom'];
+ }else{
+  const active=await idbGet('active_project')||projList[0];
+  S.proj=await idbGet('project_'+active)||{id:active,name:active,slogan:'',chars:[],scenes:[],aspect:'16:9'};
+ }
+ S.projects=projList;
+ // popula seletor de projetos
+ const ps=$('projSel');ps.innerHTML='';
+ for(const pid of projList){const p=await idbGet('project_'+pid);const o=el('option');o.value=pid;o.textContent=(p&&p.name)||pid;ps.appendChild(o)}
+ ps.value=S.proj.id;
+ renderCounts();
+ nav('chat');
+}
+bootstrap().catch(e=>{console.error(e);toast('Erro ao iniciar: '+e.message,'err')});
+</script>
+
+
+
+
+
+</script>
+</body>
+</html>

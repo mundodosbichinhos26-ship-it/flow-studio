@@ -10,7 +10,7 @@
      estiver desligado ou o Firebase indisponível, o app continua 100% offline (IndexedDB). -->
 <script type="module">
 import{initializeApp}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import{getAuth,signInAnonymously,onAuthStateChanged,signOut}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import{getAuth,signInAnonymously,onAuthStateChanged,signOut,GoogleAuthProvider,signInWithPopup,linkWithPopup,signInWithCredential}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import{getFirestore,collection,doc,setDoc,getDoc,deleteDoc,query,where,onSnapshot,serverTimestamp,updateDoc}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import{getStorage,ref,uploadBytes,getDownloadURL,uploadString}from"https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
 const firebaseConfig={
@@ -42,6 +42,39 @@ try{
   }
  };
  window.__FB.signOutFn=()=>signOut(auth);
+ // Login com Google. Se há sessão anônima, VINCULA (mantém o mesmo UID e os dados já enviados).
+ // Se a conta Google já existe (ex.: outro dispositivo), troca para ela.
+ const friendly=e=>{
+  const c=(e&&e.code)||'';
+  if(c==='auth/operation-not-allowed'||c==='auth/configuration-not-found')return 'Login com Google não está ativado. Console Firebase (flow-studio-37893) → Authentication → Sign-in method → Google → Ativar.';
+  if(c==='auth/unauthorized-domain')return 'Domínio não autorizado: adicione "'+location.hostname+'" em Authentication → Settings → Authorized domains.';
+  if(c==='auth/popup-blocked')return 'O navegador bloqueou o popup. Permita popups para este site e tente de novo.';
+  if(c==='auth/popup-closed-by-user'||c==='auth/cancelled-popup-request')return 'Login cancelado.';
+  if(c==='auth/operation-not-supported-in-this-environment')return 'Login com Google exige abrir o app por http://localhost ou https:// (não por file://).';
+  return 'Falha no login: '+((e&&e.message)||c);
+ };
+ window.__FB.signInGoogle=async()=>{
+  const provider=new GoogleAuthProvider();
+  try{
+   const cur=auth.currentUser;
+   let out={ok:true};
+   if(cur&&cur.isAnonymous){
+    try{await linkWithPopup(cur,provider);out={ok:true,linked:true}}
+    catch(e){
+     if(e.code==='auth/credential-already-in-use'||e.code==='auth/email-already-in-use'){
+      const cred=GoogleAuthProvider.credentialFromError(e);
+      if(!cred)throw e;
+      await signInWithCredential(auth,cred);out={ok:true,switched:true};
+     }else throw e;
+    }
+   }else{await signInWithPopup(auth,provider)}
+   window.__FB.user=auth.currentUser;
+   return out;
+  }catch(e){
+   console.warn('Login Google falhou:',e.code||e.message);
+   return{ok:false,err:friendly(e)};
+  }
+ };
 }catch(e){console.warn('Firebase indisponível — modo nuvem desativado:',e.message);window.__FB=null}
 </script>
 <style>
@@ -416,6 +449,54 @@ function delImage(id){
  renderCounts();
 }
 
+/* ---------- persistência local de personagens/cenas/imagens (restaurada ao abrir) ---------- */
+let _saveT=null;
+function scheduleSave(){
+ if(!S._ready||S._restoring)return;
+ clearTimeout(_saveT);
+ _saveT=setTimeout(()=>{persistState().catch(e=>console.warn('persistState:',e.message))},400);
+ if(typeof cloudScheduleSync==='function')cloudScheduleSync();
+}
+async function persistState(){
+ if(!S.proj||!S._ready||S._restoring)return;
+ const st={v:1,aspect:S.aspect,savedAt:Date.now(),
+  chars:S.chars.map(c=>cloudPick(c,CHAR_KEYS)),
+  scenes:S.scenes.map(sc=>{const o=cloudPick(sc,SCENE_KEYS);if(o.status==='generating')o.status='draft';return o}),
+  images:S.images.map(i=>cloudPick(i,IMG_KEYS))};
+ await idbSet('state_'+S.proj.id,cloudClean(st));
+ await idbSet('project_'+S.proj.id,{...S.proj,aspect:S.aspect});
+ for(const sc of S.scenes){if(sc.videoBlob&&!sc._vidSaved){await idbSet('scene_video_'+sc.id,sc.videoBlob);sc._vidSaved=true}}
+}
+function imgFromUrl(u){return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(new Error('imagem inválida'));i.src=u})}
+async function restoreState(){
+ const st=await idbGet('state_'+S.proj.id);
+ if(!st)return false;
+ S._restoring=true;
+ try{
+  if(st.aspect)S.aspect=st.aspect;
+  S.chars=(st.chars||[]).map(c=>({extraIds:[],...c}));
+  S.images=[];
+  for(const m of (st.images||[])){
+   try{
+    const full=await idbGet('img_full_'+m.id);if(!full)continue;
+    const img=await imgFromUrl(full);
+    const thumb=(await idbGet('img_thumb_'+m.id))||imgToThumb(img);
+    S.images.push({...m,img,thumb,w:img.width,h:img.height});
+   }catch(e){console.warn('restaurar imagem falhou:',m.id,e.message)}
+  }
+  S.scenes=[];
+  for(const m of (st.scenes||[])){
+   const sc={videoBlob:null,err:'',...m};
+   const b=await idbGet('scene_video_'+sc.id);
+   if(b){sc._url=URL.createObjectURL(b);sc._vidSaved=true;sc.status='ok'}
+   else if(sc.status==='ok'||sc.status==='generating')sc.status='draft';
+   S.scenes.push(sc);
+  }
+ }finally{S._restoring=false}
+ return true;
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&S._ready){clearTimeout(_saveT);persistState().catch(()=>{})}});
+
 /* ---------- store: personagens ---------- */
 function addChar(data){
  const ch={id:uid(),name:'',desc:'',features:'',colors:'',refId:null,extraIds:[],createdAt:Date.now(),...data};
@@ -432,7 +513,7 @@ function addScene(data){
 function updScene(id,data){const s=S.scenes.find(x=>x.id===id);if(s){Object.assign(s,data);renderCounts()}}
 function delScene(id){S.scenes=S.scenes.filter(s=>s.id!==id);renderCounts()}
 function dupScene(id){const s=S.scenes.find(x=>x.id===id);if(!s)return;const c=addScene({...s,id:undefined,title:s.title+' (cópia)',videoBlob:null,status:'draft',createdAt:Date.now()});return c}
-function moveScene(id,dir){const i=S.scenes.findIndex(s=>s.id===id);if(i<0)return;const j=i+dir;if(j<0||j>=S.scenes.length)return;[S.scenes[i],S.scenes[j]]=[S.scenes[j],S.scenes[i]]}
+function moveScene(id,dir){const i=S.scenes.findIndex(s=>s.id===id);if(i<0)return;const j=i+dir;if(j<0||j>=S.scenes.length)return;[S.scenes[i],S.scenes[j]]=[S.scenes[j],S.scenes[i]];scheduleSave()}
 function totalDuration(){return S.scenes.reduce((a,s)=>a+(+s.duration||0),0)}
 
 /* ---------- store: áudio ---------- */
@@ -462,6 +543,7 @@ function renderCounts(){
  $('metaScenes').textContent='🎬 '+S.scenes.length+' cenas';
  $('metaDur').textContent='⏱ '+fmtT(totalDuration());
  $('metaRatio').textContent='🖥 '+S.aspect;
+ scheduleSave();
 }
 
 /* ---------- view router ---------- */
@@ -632,34 +714,44 @@ async function cloudEnsureAuth(){
  if(!ok)throw new Error('Falha na autenticação anônima. Verifique se Auth anônimo está ativado no console do Firebase.');
  CLOUD.user=window.__FB.user;return CLOUD.user;
 }
+// ---- Dados na nuvem ficam em users/{uid}/projects/{pid} (isolados por usuário)
+function cloudClean(o){return JSON.parse(JSON.stringify(o))} // remove undefined (Firestore rejeita)
+function cloudPick(o,keys){const r={};keys.forEach(k=>{if(o[k]!==undefined)r[k]=o[k]});return r}
+const CHAR_KEYS=['id','name','desc','features','colors','refId','extraIds','createdAt'];
+const SCENE_KEYS=['id','title','prompt','charIds','imgId','camMove','duration','aspect','res','quality','withAudio','mode','status','ext','mime','createdAt','cloudVideoPath','err'];
+const IMG_KEYS=['id','name','w','h','mime','size','createdAt','charId','cloudPath','cloudUrl'];
 // serializa o projeto atual (sem blobs) para Firestore
 function serializeProject(){
- const u=CLOUD.user?CLOUD.user.uid:'anon';
- return{
-  uid:u,name:S.proj.name,slogan:S.proj.slogan,aspect:S.aspect,
-  chars:S.chars.map(c=>({id:c.id,name:c.name,desc:c.desc,features:c.features,colors:c.colors,refId:c.refId,createdAt:c.createdAt})),
-  scenes:S.scenes.map(s=>({id:s.id,title:s.title,prompt:s.prompt,charIds:s.charIds||[],imgId:s.imgId,duration:s.duration,aspect:s.aspect,res:s.res,mode:s.mode,status:s.status,ext:s.ext,createdAt:s.createdAt,cloudVideoPath:s.cloudVideoPath||null})),
+ return cloudClean({
+  uid:CLOUD.user?CLOUD.user.uid:null,id:S.proj.id,name:S.proj.name||'',slogan:S.proj.slogan||'',aspect:S.aspect,
+  images:S.images.map(i=>cloudPick(i,IMG_KEYS)),
+  chars:S.chars.map(c=>cloudPick(c,CHAR_KEYS)),
+  scenes:S.scenes.map(sc=>{const o=cloudPick(sc,SCENE_KEYS);if(o.status==='generating')o.status='draft';return o}),
   updatedAt:Date.now()
- }
+ });
 }
 // envia metadados do projeto ao Firestore
 async function cloudSyncProject(){
  if(!CLOUD.enabled)return;
  await cloudEnsureAuth();
  const pid=CLOUD.projectId||S.proj.id;
- const {doc,setDoc}=await importFirebase('firestore');
- await setDoc(doc(window.__FB.db,'projects',pid),serializeProject());
+ const fs=await importFirebase('firestore');
+ await fs.setDoc(fs.doc(window.__FB.db,'users',CLOUD.user.uid,'projects',pid),serializeProject());
  CLOUD.projectId=pid;saveCloudCfg();
 }
+// blob do vídeo de uma cena: em memória ou no IndexedDB (cenas aprovadas no storyboard só têm _url)
+async function cloudVideoBlob(scene){return scene.videoBlob||await idbGet('scene_video_'+scene.id)}
 // upload de vídeo (blob MP4) para Storage
 async function cloudUploadVideo(scene){
  if(!CLOUD.enabled)return null;
  await cloudEnsureAuth();
+ const blob=await cloudVideoBlob(scene);
+ if(!blob)throw new Error('Vídeo local não encontrado.');
  const uid=CLOUD.user.uid;
  const {ref,uploadBytes,getDownloadURL}=await importFirebase('storage');
  const path=`users/${uid}/videos/${S.proj.id}/${scene.id}.mp4`;
  const r=ref(window.__FB.storage,path);
- await uploadBytes(r,scene.videoBlob,{contentType:'video/mp4'});
+ await uploadBytes(r,blob,{contentType:'video/mp4'});
  const url=await getDownloadURL(r);
  scene.cloudVideoPath=path;scene.cloudVideoUrl=url;
  return url;
@@ -672,13 +764,93 @@ async function cloudUploadImage(imgRec){
  const {ref,uploadString,getDownloadURL}=await importFirebase('storage');
  const path=`users/${uid}/images/${imgRec.id}.png`;
  const r=ref(window.__FB.storage,path);
- // reconstrói dataURL da imagem completa do IDB
  const full=await idbGet('img_full_'+imgRec.id);
  if(!full)throw new Error('Imagem não encontrada no armazenamento local.');
  await uploadString(r,full,'data_url');
  const url=await getDownloadURL(r);
  imgRec.cloudPath=path;imgRec.cloudUrl=url;
  return url;
+}
+// envio automático (debounce): imagens novas + vídeos novos + metadados do projeto
+let _cloudT=null;
+function cloudScheduleSync(){
+ if(!CLOUD.enabled||!window.__FB)return;
+ if(CLOUD.busy||CLOUD.pulling){CLOUD._again=true;return}
+ clearTimeout(_cloudT);_cloudT=setTimeout(cloudAutoSync,3000);
+}
+async function cloudAutoSync(){
+ if(!CLOUD.enabled||CLOUD.busy||CLOUD.pulling||!S._ready)return;
+ CLOUD.busy=true;
+ try{
+  await cloudEnsureAuth();
+  for(const im of S.images){if(!im.cloudPath){try{await cloudUploadImage(im)}catch(e){console.warn('upload imagem falhou:',e.message)}}}
+  for(const sc of S.scenes){if(sc.status==='ok'&&!sc.cloudVideoPath&&(sc.videoBlob||sc._url)){try{await cloudUploadVideo(sc)}catch(e){console.warn('upload vídeo falhou:',e.message)}}}
+  await cloudSyncProject();
+  CLOUD.lastSync=Date.now();
+  await persistState(); // grava cloudPath localmente
+ }catch(e){console.warn('auto sync falhou:',e.message)}
+ finally{CLOUD.busy=false;if(CLOUD._again){CLOUD._again=false;cloudScheduleSync()}}
+}
+// baixa o projeto COMPLETO da nuvem (metadados + imagens + vídeos) e restaura localmente
+async function cloudPullProject(pid,log){
+ log=log||(()=>{});
+ await cloudEnsureAuth();
+ const fs=await importFirebase('firestore');
+ const d=await fs.getDoc(fs.doc(window.__FB.db,'users',CLOUD.user.uid,'projects',pid));
+ if(!d.exists())throw new Error('Projeto "'+pid+'" não encontrado nesta conta.');
+ const data=d.data();
+ const stg=await importFirebase('storage');
+ const fetchBlob=async(path)=>{
+  const url=await stg.getDownloadURL(stg.ref(window.__FB.storage,path));
+  let r;
+  try{r=await fetch(url)}
+  catch(e){throw new Error('download bloqueado — configure o CORS do bucket do Storage (veja as instruções)')}
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  return r.blob();
+ };
+ CLOUD.pulling=true;S._restoring=true;
+ const errors=[];
+ try{
+  if(data.name)S.proj.name=data.name;
+  if(data.slogan!=null)S.proj.slogan=data.slogan;
+  if(data.aspect)S.aspect=data.aspect;
+  S.chars=(data.chars||[]).map(c=>({extraIds:[],...c}));
+  // imagens
+  const local=new Map(S.images.map(i=>[i.id,i]));
+  const imgs=[];
+  for(const m of (data.images||[])){
+   if(local.has(m.id)){const rec=local.get(m.id);Object.assign(rec,m);imgs.push(rec);continue}
+   if(!m.cloudPath){errors.push('imagem '+m.name+': nunca foi enviada');continue}
+   try{
+    log('⬇ Imagem '+m.name+'…');
+    const blob=await fetchBlob(m.cloudPath);
+    const img=await imgFromBlob(blob);
+    const rec={...m,img,thumb:imgToThumb(img),w:img.width,h:img.height};
+    await persistImage(rec);
+    imgs.push(rec);
+   }catch(e){errors.push('imagem '+m.name+': '+e.message);log('✗ '+m.name+': '+e.message)}
+  }
+  S.images=imgs;
+  // cenas + vídeos
+  const scenes=[];
+  for(const m of (data.scenes||[])){
+   const sc={videoBlob:null,err:'',...m};
+   let blob=await idbGet('scene_video_'+sc.id);
+   if(!blob&&sc.cloudVideoPath){
+    try{log('⬇ Vídeo "'+(sc.title||sc.id)+'"…');blob=await fetchBlob(sc.cloudVideoPath);await idbSet('scene_video_'+sc.id,blob)}
+    catch(e){errors.push('vídeo '+(sc.title||sc.id)+': '+e.message);log('✗ vídeo "'+(sc.title||sc.id)+'": '+e.message)}
+   }
+   if(blob){sc._url=URL.createObjectURL(blob);sc._vidSaved=true;sc.status='ok'}
+   else if(sc.status==='ok')sc.status='draft';
+   scenes.push(sc);
+  }
+  S.scenes=scenes;
+ }finally{S._restoring=false;CLOUD.pulling=false}
+ CLOUD.projectId=pid;saveCloudCfg();
+ await persistState();
+ const o=$('projSel')&&$('projSel').selectedOptions[0];if(o)o.textContent=S.proj.name||S.proj.id;
+ renderCounts();renderView();
+ return{images:S.images.length,chars:S.chars.length,scenes:S.scenes.length,errors};
 }
 // carrega URL de download de um vídeo da nuvem
 async function cloudGetVideoUrl(scene){
@@ -690,7 +862,7 @@ async function cloudGetVideoUrl(scene){
 function cloudListenProject(pid,onChange){
  if(!window.__FB||!CLOUD.enabled||!CLOUD.user)return null;
  importFirebase('firestore').then(({doc,onSnapshot})=>{
-  CLOUD.unsub=onSnapshot(doc(window.__FB.db,'projects',pid),d=>{onChange(d.exists()?d.data():null)});
+  CLOUD.unsub=onSnapshot(doc(window.__FB.db,'users',CLOUD.user.uid,'projects',pid),d=>{onChange(d.exists()?d.data():null)});
  });
  return ()=>{if(CLOUD.unsub){CLOUD.unsub();CLOUD.unsub=null}};
 }
@@ -1211,7 +1383,7 @@ views.create=function(c){
    // registra custo no histórico (controle financeiro)
    if(scene._costUsd!=null){recordCost({at:Date.now(),provider:scene._provider,model:scene._provider==='cogvideo'?'cogvideox-3':'minimax/h3-max-turbo',duration:scene.duration,resolution:scene.res,usd:scene._costUsd,size:res.blob.size})}
    // upload automático para a nuvem se ativado (não bloqueia a UI)
-   if(CLOUD.enabled){cloudUploadVideo(scene).then(()=>toast('Vídeo enviado à nuvem','ok')).catch(e=>console.warn('upload nuvem falhou:',e.message))}
+   // envio à nuvem acontece quando a cena é aprovada e adicionada ao storyboard (auto-sync)
   }catch(err){
    scene.status='error';scene.err=err.message;
    $('crStatus').innerHTML='<span class="pill" style="background:rgba(239,68,68,.15);color:#fca5a5">❌ '+esc(err.message)+'</span>';
@@ -1281,10 +1453,10 @@ async function regenScene(id){
  try{
   const res=await generateScene(s,p=>{});
   s.videoBlob=res.blob;s.ext=res.ext;s.mime=res.mime;s._url=URL.createObjectURL(res.blob);s.status='ok';s.err='';
-  idbSet('scene_video_'+id,res.blob);
+  idbSet('scene_video_'+id,res.blob);s._vidSaved=true;
   toast('Cena regenerada','ok');
   // re-upload para a nuvem se ativado (invalida URL antiga)
-  if(CLOUD.enabled){s.cloudVideoUrl=null;cloudUploadVideo(s).catch(e=>console.warn('upload nuvem falhou:',e.message))}
+  if(CLOUD.enabled){s.cloudVideoUrl=null;s.cloudVideoPath=null;cloudUploadVideo(s).then(()=>scheduleSave()).catch(e=>console.warn('upload nuvem falhou:',e.message))}
  }catch(err){s.status='error';s.err=err.message;toast('Erro: '+err.message,'err')}
  renderStory();
 }
@@ -1546,7 +1718,7 @@ views.cloud=function(c){
  viewHead(c,'☁️','Nuvem','Sincronize projetos, imagens e vídeos na nuvem Firebase. O app continua offline-first: a nuvem é opt-in e nunca substitui o armazenamento local.');
  const card=el('div','card');
  card.innerHTML=`<h3>☁️ Sincronização na nuvem</h3>
-  <div class="note" style="margin-top:0;margin-bottom:10px">Projeto Firebase: <code>flow-studio-37893</code>. Autenticação <b>anônima</b> (sem login/senha). Cada dispositivo recebe um UID próprio; seus dados ficam isolados por usuário. Ative o toggle para sincronizar.</div>
+  <div class="note" style="margin-top:0;margin-bottom:10px">Projeto Firebase: <code>flow-studio-37893</code>. Entre com <b>Google</b> para acessar seus projetos em qualquer dispositivo (ou use uma sessão <b>anônima</b>, presa a este navegador). Seus dados ficam isolados por usuário. Com o toggle ligado, imagens, vídeos aprovados e o projeto são enviados automaticamente.</div>
   <div class="frow" style="align-items:center;gap:12px">
    <label class="lbl" style="margin:0">Sincronizar na nuvem</label>
    <label class="switch"><input type="checkbox" id="clToggle"><span class="slider"></span></label>
@@ -1555,25 +1727,45 @@ views.cloud=function(c){
   <div id="clAuthBox" style="margin-top:12px"></div>
   <div class="frow" style="margin-top:10px"><label class="lbl">ID do projeto (nuvem)</label><input id="clPid" placeholder="gerado automaticamente"></div>
   <div class="frow" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-   <button class="btn pri sm" id="clSyncNow">⬆️ Enviar projeto agora</button>
-   <button class="btn sm" id="clPull">⬇️ Baixar projeto da nuvem</button>
+   <button class="btn pri sm" id="clSyncAll">⬆️ Enviar tudo</button>
+   <button class="btn sm" id="clSyncNow">📄 Só o projeto</button>
+   <button class="btn sm" id="clPull">⬇️ Restaurar da nuvem</button>
    <button class="btn sm" id="clUploadImgs">🖼️ Enviar imagens</button>
    <button class="btn sm" id="clUploadVids">🎬 Enviar vídeos gerados</button>
   </div>
   <div id="clLog" style="margin-top:10px;font-family:monospace;font-size:11px;color:var(--t2);max-height:160px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px"></div>`;
  c.appendChild(card);
- // status de auth (renderizado sem pedir login)
+ // status de auth
  const renderAuth=()=>{
   const box=$('clAuthBox');
   if(!window.__FB){box.innerHTML='<div class="note warn">Firebase indisponível neste ambiente. O app funciona normalmente em modo offline.</div>';return}
-  if(CLOUD.user){
-   box.innerHTML='<div class="note ok" style="margin-top:0">✓ Autenticado como <code>'+esc(CLOUD.user.uid.slice(0,12))+'…</code> (anônimo). <a href="#" id="clSignOut" style="color:var(--ac2)">sair</a></div>';
-   $('clSignOut').onclick=async(e)=>{e.preventDefault();await window.__FB.signOutFn();CLOUD.user=null;CLOUD.enabled=false;$('clToggle').checked=false;renderAuth();renderStatusPill();saveCloudCfg();logCl('Sessão encerrada.')};
+  const u=CLOUD.user;
+  let h='';
+  if(u){
+   const mail=u.email||(u.providerData&&u.providerData[0]&&u.providerData[0].email)||'';
+   h+='<div class="note ok" style="margin-top:0">✓ '+(u.isAnonymous
+     ?'Sessão <b>anônima</b> <code>'+esc(u.uid.slice(0,12))+'…</code> — os dados ficam presos a este navegador. Entre com Google para acessar de qualquer dispositivo.'
+     :'Conectado como <b>'+esc(mail||u.displayName||u.uid.slice(0,12))+'</b>')
+     +' <a href="#" id="clSignOut" style="color:var(--ac2)">sair</a></div>';
+   if(u.isAnonymous)h+='<button class="btn sm" id="clGoogle" style="margin-top:8px">🔐 Entrar com Google (mantém seus dados)</button>';
   }else if(CLOUD.enabled){
-   box.innerHTML='<div class="note warn" style="margin-top:0">Aguardando autenticação anônima…</div>';
+   h+='<div class="note warn" style="margin-top:0">Aguardando autenticação…</div>';
   }else{
-   box.innerHTML='<div class="note" style="margin-top:0">Ative o toggle para conectar. Será criada uma sessão anônima no Firebase.</div>';
+   h+='<div class="note" style="margin-top:0">Entre com Google (recomendado) ou ative o toggle para usar uma sessão anônima.</div><button class="btn sm" id="clGoogle" style="margin-top:8px">🔐 Entrar com Google</button>';
   }
+  box.innerHTML=h;
+  const so=$('clSignOut');
+  if(so)so.onclick=async(e)=>{e.preventDefault();await window.__FB.signOutFn();CLOUD.user=null;CLOUD.enabled=false;$('clToggle').checked=false;renderAuth();renderStatusPill();saveCloudCfg();logCl('Sessão encerrada.')};
+  const gb=$('clGoogle');
+  if(gb)gb.onclick=async()=>{
+   gb.disabled=true;logCl('Abrindo login do Google…');
+   const r=await window.__FB.signInGoogle();
+   gb.disabled=false;
+   if(!r.ok){logCl('✗ '+r.err);return}
+   CLOUD.user=window.__FB.user;CLOUD.enabled=true;$('clToggle').checked=true;saveCloudCfg();
+   logCl('✓ Conectado'+(r.switched?' (conta Google já existente — usando os dados dela)':r.linked?' (sessão anônima vinculada ao Google)':'')+'.');
+   renderAuth();renderStatusPill();cloudScheduleSync();
+  };
  };
  const renderStatusPill=()=>{
   const p=$('clStatusPill');
@@ -1582,21 +1774,46 @@ views.cloud=function(c){
   else if(CLOUD.enabled){p.className='pill warn';p.textContent='conectando…'}
   else{p.className='pill';p.textContent='desligado'}
  };
- const logCl=(m)=>{const l=$('clLog');const t=new Date().toLocaleTimeString();l.innerHTML+='<div>['+t+'] '+esc(m)+'</div>';l.scrollTop=l.scrollHeight};
+ const logCl=(m)=>{const l=$('clLog');if(!l)return;const t=new Date().toLocaleTimeString();l.innerHTML+='<div>['+t+'] '+esc(m)+'</div>';l.scrollTop=l.scrollHeight};
  // toggle
  $('clToggle').checked=CLOUD.enabled;
  $('clPid').value=CLOUD.projectId||'';
  renderAuth();renderStatusPill();
+ if(CLOUD.enabled&&!CLOUD.user&&window.__FB){cloudEnsureAuth().then(()=>{renderAuth();renderStatusPill()}).catch(e=>logCl('✗ '+e.message))}
  $('clToggle').onchange=async()=>{
   CLOUD.enabled=$('clToggle').checked;
   if(CLOUD.enabled){
    if(!window.__FB){logCl('Firebase indisponível — não é possível ativar.');CLOUD.enabled=false;$('clToggle').checked=false;return}
-   logCl('Ativando nuvem… autenticando anônimo.');
+   logCl('Ativando nuvem…');
    renderStatusPill();
-   try{await cloudEnsureAuth();renderAuth();renderStatusPill();logCl('✓ Conectado como '+CLOUD.user.uid.slice(0,12)+'…')}
+   try{await cloudEnsureAuth();renderAuth();renderStatusPill();logCl('✓ Conectado como '+CLOUD.user.uid.slice(0,12)+'…');cloudScheduleSync()}
    catch(e){logCl('✗ '+e.message);CLOUD.enabled=false;$('clToggle').checked=false;renderStatusPill();renderAuth();return}
   }else{logCl('Nuvem desativada. Dados locais permanecem intactos.');renderStatusPill()}
   saveCloudCfg();
+ };
+ $('clSyncAll').onclick=async()=>{
+  if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
+  if(CLOUD.busy){logCl('Já existe uma sincronização em andamento…');return}
+  CLOUD.busy=true;
+  try{
+   await cloudEnsureAuth();
+   CLOUD.projectId=$('clPid').value.trim()||CLOUD.projectId||S.proj.id;
+   for(const im of S.images){
+    if(im.cloudPath)continue;
+    logCl('⬆ Imagem '+im.name+'…');
+    try{await cloudUploadImage(im);logCl('✓ '+im.name)}catch(e){logCl('✗ '+im.name+': '+e.message)}
+   }
+   for(const sc of S.scenes){
+    if(!(sc.videoBlob||sc._url)||sc.cloudVideoPath)continue;
+    logCl('⬆ Vídeo "'+sc.title+'"…');
+    try{await cloudUploadVideo(sc);logCl('✓ "'+sc.title+'"')}catch(e){logCl('✗ "'+sc.title+'": '+e.message)}
+   }
+   await cloudSyncProject();
+   await persistState();
+   logCl('✓ Tudo enviado ('+S.images.length+' imagens, '+S.chars.length+' personagens, '+S.scenes.length+' cenas) no projeto "'+CLOUD.projectId+'".');
+   $('clPid').value=CLOUD.projectId;
+  }catch(e){logCl('✗ '+e.message)}
+  finally{CLOUD.busy=false}
  };
  $('clSyncNow').onclick=async()=>{
   if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
@@ -1608,41 +1825,35 @@ views.cloud=function(c){
  $('clUploadImgs').onclick=async()=>{
   if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
   for(const im of S.images){
-   if(im.cloudUrl){logCl('⏭ '+im.name+' já enviado.');continue}
+   if(im.cloudPath){logCl('⏭ '+im.name+' já enviado.');continue}
    logCl('⬆ Enviando imagem '+im.name+'…');
-   try{const url=await cloudUploadImage(im);logCl('✓ '+im.name+' enviado ('+url.slice(0,40)+'…)')}
+   try{await cloudUploadImage(im);logCl('✓ '+im.name+' enviado')}
    catch(e){logCl('✗ '+im.name+': '+e.message);break}
   }
+  persistState();
  };
  $('clUploadVids').onclick=async()=>{
   if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
-  const ready=S.scenes.filter(s=>s.videoBlob);
+  const ready=S.scenes.filter(sc=>sc.videoBlob||sc._url);
   if(!ready.length){logCl('Nenhum vídeo gerado para enviar.');return}
-  for(const s of ready){
-   if(s.cloudVideoUrl){logCl('⏭ "'+s.title+'" já enviado.');continue}
-   logCl('⬆ Enviando vídeo "'+s.title+'"…');
-   try{const url=await cloudUploadVideo(s);logCl('✓ "'+s.title+'" enviado ('+Math.round(s.videoBlob.size/1024)+' KB)')}
-   catch(e){logCl('✗ "'+s.title+'": '+e.message);break}
+  for(const sc of ready){
+   if(sc.cloudVideoPath){logCl('⏭ "'+sc.title+'" já enviado.');continue}
+   logCl('⬆ Enviando vídeo "'+sc.title+'"…');
+   try{await cloudUploadVideo(sc);logCl('✓ "'+sc.title+'" enviado')}
+   catch(e){logCl('✗ "'+sc.title+'": '+e.message);break}
   }
+  persistState();
  };
  $('clPull').onclick=async()=>{
   if(!CLOUD.enabled){logCl('Ative a nuvem primeiro.');return}
-  const pid=$('clPid').value.trim()||CLOUD.projectId;
+  const pid=$('clPid').value.trim()||CLOUD.projectId||S.proj.id;
   if(!pid){logCl('Defina o ID do projeto na nuvem.');return}
-  logCl('⬇ Baixando projeto '+pid+'…');
+  if((S.chars.length||S.scenes.length||S.images.length)&&!confirm('Isto substitui os personagens, cenas e imagens locais deste projeto pelo que está na nuvem. Continuar?'))return;
+  logCl('⬇ Restaurando projeto '+pid+'…');
   try{
-   await cloudEnsureAuth();
-   const {doc,getDoc}=await importFirebase('firestore');
-   const d=await getDoc(doc(window.__FB.db,'projects',pid));
-   if(!d.exists()){logCl('✗ Projeto não encontrado na nuvem.');return}
-   const data=d.data();
-   logCl('✓ Recebido: '+(data.scenes?data.scenes.length:0)+' cenas, '+(data.chars?data.chars.length:0)+' personagens.');
-   logCl('Nota: metadados recebidos. Vídeos/imagens são baixados sob demanda (URLs em cloudVideoUrl/cloudUrl).');
-   // aplica nome/aspecto ao projeto atual
-   if(data.name)S.proj.name=data.name;
-   if(data.slogan)S.proj.slogan=data.slogan;
-   if(data.aspect)S.aspect=data.aspect;
-   CLOUD.projectId=pid;saveCloudCfg();renderCounts();
+   const r=await cloudPullProject(pid,logCl);
+   logCl('✓ Restaurado: '+r.images+' imagens, '+r.chars+' personagens, '+r.scenes+' cenas.');
+   if(r.errors.length)logCl('⚠ '+r.errors.length+' item(ns) não baixado(s). Se citam CORS, configure o bucket (veja as instruções).');
   }catch(e){logCl('✗ '+e.message)}
  };
 };
@@ -1694,10 +1905,13 @@ async function bootstrap(){
   S.proj=await idbGet('project_'+active)||{id:active,name:active,slogan:'',chars:[],scenes:[],aspect:'16:9'};
  }
  S.projects=projList;
+ await restoreState();
+ S._ready=true;
  // popula seletor de projetos
  const ps=$('projSel');ps.innerHTML='';
  for(const pid of projList){const p=await idbGet('project_'+pid);const o=el('option');o.value=pid;o.textContent=(p&&p.name)||pid;ps.appendChild(o)}
  ps.value=S.proj.id;
+ if(CLOUD.enabled&&window.__FB){cloudEnsureAuth().then(()=>cloudScheduleSync()).catch(()=>{})}
  renderCounts();
  nav('chat');
 }
